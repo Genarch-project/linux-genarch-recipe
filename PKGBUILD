@@ -95,7 +95,7 @@ if [ "$_profile_build" = "yes" ]; then
     pkgbase="linux-genarch-profile"
 fi
 
-pkgver=7.4.rc2
+pkgver=7.4.0
 pkgrel=1
 _srcname="linux-genarch"
 pkgdesc='Linux Genarch (Clang/ThinLTO + BORE + AutoFDO/Propeller)'
@@ -962,7 +962,7 @@ for _p in "${pkgname[@]}"; do
 done
 
 b2sums=('SKIP'
-        '4dfdd741c26a46c6d103a33919eeb3cd498daf4034bdb0a95601dda4e986edb9f4c0df92818ffc4ae9ae9875f301cea4ca3947d549c71bdb0f824f808cd782f0'
+        'fa3dfb9f301e7c35bdcdd6b9f2b671d8186fd88d9e96ab1329c36dc3b001805f4fee704f2faabd5ccfd8f9593d1d15cdd5daf2a26a06dcfc0a8568de7531dcd8'
         '13c9e03ee08e9a2022d477404129dd426aa2a314d57d2e597f5bf56f166a511d7fb09002ee8e16e91c0fca04fcc52078bb4213ed787a144bb154af02a5468196')
 
 if [ "${GENINTEG:-0}" -eq 0 ] && [ "${#b2sums[@]}" -ne "${#source[@]}" ]; then
