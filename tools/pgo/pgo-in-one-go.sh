@@ -21,7 +21,8 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PGO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "${PGO_DIR}/../.." && pwd)"
 LOG_DIR="${SCRIPT_DIR}/.logs"
 mkdir -p "${LOG_DIR}"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
@@ -579,10 +580,8 @@ run_phase2() {
 
     local record_target=()
     local workload="${WORKLOAD_SCRIPT:-}"
-    if [ -z "$workload" ] && [ -f "${SCRIPT_DIR}/realworld-workload.sh" ]; then
-        workload="${SCRIPT_DIR}/realworld-workload.sh"
-    elif [ -z "$workload" ] && [ -f "${SCRIPT_DIR}/tools/pgo/workload.sh" ]; then
-        workload="${SCRIPT_DIR}/tools/pgo/workload.sh"
+    if [ -z "$workload" ] && [ -f "${PGO_DIR}/realworld-workload.sh" ]; then
+        workload="${PGO_DIR}/realworld-workload.sh"
     fi
 
     if [ -n "$workload" ] && [ -f "$workload" ]; then
@@ -766,10 +765,8 @@ run_phase3() {
 
     local record_target=()
     local workload="${WORKLOAD_SCRIPT:-}"
-    if [ -z "$workload" ] && [ -f "${SCRIPT_DIR}/realworld-workload.sh" ]; then
-        workload="${SCRIPT_DIR}/realworld-workload.sh"
-    elif [ -z "$workload" ] && [ -f "${SCRIPT_DIR}/tools/pgo/workload.sh" ]; then
-        workload="${SCRIPT_DIR}/tools/pgo/workload.sh"
+    if [ -z "$workload" ] && [ -f "${PGO_DIR}/realworld-workload.sh" ]; then
+        workload="${PGO_DIR}/realworld-workload.sh"
     fi
 
     if [ -n "$workload" ] && [ -f "$workload" ]; then

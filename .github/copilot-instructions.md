@@ -8,7 +8,7 @@ Rules for editing this `PKGBUILD`. `AGENTS.md` carries the mental model and the 
 - `config` — base kernel config, default-profile ground truth; every byte change requires a `b2sums` update.
 - `config-<ver>-<pkgbase>` — resolved-config snapshots from past builds (evidence, not input).
 - `dkms-clang.patch` — always-applied patch for out-of-tree DKMS modules.
-- `pgo-in-one-go.sh` — one-phase-at-a-time PGO orchestrator; `realworld-workload.sh` — default workload driver.
+- `tools/pgo/pgo-in-one-go.sh` — one-phase-at-a-time PGO orchestrator; `tools/pgo/realworld-workload.sh` — default workload driver.
 
 ## Editing a knob
 
@@ -27,7 +27,7 @@ Rules for editing this `PKGBUILD`. `AGENTS.md` carries the mental model and the 
 
 ## Verification ladder (stop at the first red)
 
-1. `bash -n PKGBUILD` and `bash -n pgo-in-one-go.sh`
+1. `bash -n PKGBUILD` and `bash -n tools/pgo/pgo-in-one-go.sh` and `bash -n tools/pgo/realworld-workload.sh`
 2. `makepkg --printsrcinfo` — diff against `.SRCINFO`
 3. `makepkg --nobuild` — runs `prepare()`; inspect the resolved `.config`
 4. full `makepkg` when the change reaches flags, patches, or packaging

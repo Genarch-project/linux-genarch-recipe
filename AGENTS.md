@@ -9,7 +9,7 @@ An Arch `PKGBUILD` recipe that builds `linux-genarch` from the tracked `linux-ge
 ## Mental model
 
 - `PKGBUILD` — the recipe: knob block with `: "${_knob:=default}"`, `source[]`/`b2sums`, `prepare()` (config writes), `build()`/`package()`.
-- `pgo-in-one-go.sh` + `realworld-workload.sh` — strictly one-phase-at-a-time bare-metal AutoFDO + Propeller pipeline: profiling kernel → AutoFDO profile → Propeller profiles → production kernel. Reboots and package installation stay with the operator.
+- `tools/pgo/pgo-in-one-go.sh` + `tools/pgo/realworld-workload.sh` — strictly one-phase-at-a-time bare-metal AutoFDO + Propeller pipeline: profiling kernel → AutoFDO profile → Propeller profiles → production kernel. Reboots and package installation stay with the operator.
 - `config` — base kernel config and default-profile ground truth; `config-<ver>-<pkgbase>` snapshots are build evidence, never input.
 - `dkms-clang.patch` — always-applied fix for out-of-tree DKMS modules under a Clang kernel.
 

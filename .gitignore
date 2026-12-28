@@ -1,16 +1,12 @@
 src/
 pkg/
 *.pkg.tar.*
-.wave-c-scratch/
-.logs/scratchpad.md
 .pgo-stage/
 prev-pkgs-*/
-.logs/pgo-pipeline-*.log
+.logs/
 afdo.prof
 propeller_cc_profile.txt
 propeller_ld_profile.txt
 perf-*.data*
-.agents/
 .config
 config-*
-

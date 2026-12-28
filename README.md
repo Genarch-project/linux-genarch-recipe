@@ -1,6 +1,6 @@
 # Linux genarch recipe
 
-Arch `PKGBUILD` (`linux-genarch`) that builds a Clang/ld.lld ThinLTO kernel from the tracked `linux-genarch` 7.4-rc branch, tuned for the ASUS Zenbook S 16 UM5606, with the CachyOS config plus AutoFDO and Propeller enabled by default and profile inputs supplied separately.
+Arch `PKGBUILD` (`linux-genarch`) that builds a Clang/ld.lld ThinLTO kernel from the tracked `linux-genarch` 7.4-rc branch with the CachyOS config plus AutoFDO and Propeller enabled by default and profile inputs supplied separately.
 
 ## Build
 
@@ -9,25 +9,26 @@ makepkg -s          # normal build -> linux-genarch
 makepkg -s _profile_build=yes   # profile variant -> linux-genarch-profile (unstripped vmlinux)
 ```
 
-Knobs live at the top of `PKGBUILD` as `_name=value` variables and are documented inline; `_profile_build=yes` selects the profile package used for training. `prepare()` writes the kernel config. Kconfig resolves dependencies before the final config is saved.
+Knobs live at the top of `PKGBUILD` as `_name=value` variables and are documented in [`docs/knobs.md`](docs/knobs.md); `_profile_build=yes` selects the profile package used for training. `prepare()` writes the kernel config. Kconfig resolves dependencies before the final config is saved.
 
 ## Profile-guided builds
 
-`pgo-in-one-go.sh` runs one phase per invocation on bare metal:
+`tools/pgo/pgo-in-one-go.sh` runs one phase per invocation on bare metal:
 
 ```bash
-./pgo-in-one-go.sh --phase 1   # build profiling kernel
-./pgo-in-one-go.sh --phase 2   # collect AutoFDO profile, build AutoFDO kernel
-./pgo-in-one-go.sh --phase 3   # collect Propeller profiles, build production kernel
+./tools/pgo/pgo-in-one-go.sh --phase 1   # build profiling kernel
+./tools/pgo/pgo-in-one-go.sh --phase 2   # collect AutoFDO profile, build AutoFDO kernel
+./tools/pgo/pgo-in-one-go.sh --phase 3   # collect Propeller profiles, build production kernel
 ```
 
-Each phase prints what to reboot into or install; it never reboots or installs for you. `realworld-workload.sh` is the default workload driver.
+Each phase prints what to reboot into or install; it never reboots or installs for you. `tools/pgo/realworld-workload.sh` is the default workload driver.
 
 ## Verification
 
 ```bash
 bash -n PKGBUILD
-bash -n pgo-in-one-go.sh
+bash -n tools/pgo/pgo-in-one-go.sh
+bash -n tools/pgo/realworld-workload.sh
 makepkg --printsrcinfo
 ```
 

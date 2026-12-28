@@ -462,7 +462,7 @@ pkgver=7.4.rc2
 pkgrel=1
 _srcname="linux-genarch"
 
-pkgdesc='Linux Kernel optimised for ASUS zenbook S 16 UM5606'
+pkgdesc='Linux Genarch kernel (Clang/ThinLTO + BORE + AutoFDO/Propeller)'
 _kernver="$pkgver-$pkgrel"
 arch=('x86_64')
 url="https://github.com/Genarch-project/linux-genarch"
@@ -1575,7 +1575,7 @@ done
 # longer fetches. Deleted rather than kept in sync.
 
 b2sums=('SKIP'
-        '9c1d96a0140144d687f62ce4e99d239aa4dd1584d599dda4adfccd9b985d213963d2f9d7fcc129d22066b9343789380afbd2e8a96937a4aeeee655f491ca596b'
+        '15f9bfd58ca432b1b2b0ec7d6667019a7b160d9243575dd5e26f9e5c169d1d430d87226ffd3bdbb4bcec3f211fc9d17e706e843fde4f371660c038ba149929cb'
         '13c9e03ee08e9a2022d477404129dd426aa2a314d57d2e597f5bf56f166a511d7fb09002ee8e16e91c0fca04fcc52078bb4213ed787a144bb154af02a5468196')
 
 # The mismatch the comment above describes is fatal, but makepkg only notices it

@@ -1,0 +1,21 @@
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  shell-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check bash syntax
+        run: |
+          bash -n PKGBUILD
+          bash -n tools/pgo/pgo-in-one-go.sh
+          bash -n tools/pgo/realworld-workload.sh
+      - name: Check no stale hardware or old-brand markers
+        run: |
+          ! grep -rn -iE 'zeus|catchya|linux-cachyos|zenbook|um5606' . \
+            --exclude=config --exclude-dir=.git --exclude-dir=.github
