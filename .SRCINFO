@@ -1,5 +1,5 @@
 pkgbase = linux-genarch
-	pkgdesc = Linux Genarch kernel (Clang/ThinLTO + BORE + AutoFDO/Propeller)
+	pkgdesc = Linux Genarch (Clang/ThinLTO + BORE + AutoFDO/Propeller)
 	pkgver = 7.4.rc2
 	pkgrel = 1
 	url = https://github.com/Genarch-project/linux-genarch
@@ -39,7 +39,7 @@ pkgbase = linux-genarch
 	b2sums = 13c9e03ee08e9a2022d477404129dd426aa2a314d57d2e597f5bf56f166a511d7fb09002ee8e16e91c0fca04fcc52078bb4213ed787a144bb154af02a5468196
 
 pkgname = linux-genarch
-	pkgdesc = The Linux Genarch kernel (Clang/ThinLTO + BORE + AutoFDO/Propeller) kernel and modules
+	pkgdesc = The Linux Genarch (Clang/ThinLTO + BORE + AutoFDO/Propeller) kernel and modules
 	depends = coreutils
 	depends = kmod
 	depends = initramfs
@@ -56,11 +56,11 @@ pkgname = linux-genarch
 	provides = ADIOS-MODULE
 
 pkgname = linux-genarch-dbg
-	pkgdesc = Non-stripped vmlinux file for the Linux Genarch kernel (Clang/ThinLTO + BORE + AutoFDO/Propeller) kernel
+	pkgdesc = Non-stripped vmlinux file for the Linux Genarch (Clang/ThinLTO + BORE + AutoFDO/Propeller) kernel
 	depends = linux-genarch-headers
 
 pkgname = linux-genarch-headers
-	pkgdesc = Headers and scripts for building modules for the Linux Genarch kernel (Clang/ThinLTO + BORE + AutoFDO/Propeller) kernel
+	pkgdesc = Headers and scripts for building modules for the Linux Genarch (Clang/ThinLTO + BORE + AutoFDO/Propeller) kernel
 	depends = binutils
 	depends = glibc
 	depends = libelf

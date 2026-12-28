@@ -14,7 +14,7 @@ _capture_explicit() {
         unset -n _knob_ref
     done
 }
-_capture_explicit _zswap _cpu_mitigations _kstack_erase _lsm_stack _module_sig \
+_capture_explicit _zswap _nr_cpus _cpu_mitigations _kstack_erase _lsm_stack _module_sig \
     _sanitizer _lockdep _kmemleak _latency_tracers
 
 # Toolchain, LTO & PGO
@@ -38,7 +38,6 @@ _capture_explicit _zswap _cpu_mitigations _kstack_erase _lsm_stack _module_sig \
 
 # AMD & host tuning
 : "${_host_tune:=yes}"
-_nr_cpus_explicit="${_nr_cpus+set}"
 : "${_nr_cpus:=192}"                        # 2..512
 : "${_amd_pstate_mode:=active}"             # active | passive | guided | disabled
 : "${_amd_private_color:=no}"
@@ -95,7 +94,7 @@ fi
 pkgver=7.4.rc2
 pkgrel=1
 _srcname="linux-genarch"
-pkgdesc='Linux Genarch kernel (Clang/ThinLTO + BORE + AutoFDO/Propeller)'
+pkgdesc='Linux Genarch (Clang/ThinLTO + BORE + AutoFDO/Propeller)'
 _kernver="$pkgver-$pkgrel"
 arch=('x86_64')
 url="https://github.com/Genarch-project/linux-genarch"
@@ -137,12 +136,6 @@ makedepends=(
   zstd
 )
 
-_minor="${pkgver#*.}"
-_major="${pkgver%%.*}.${_minor%%.*}"
-_patchsource="https://raw.githubusercontent.com/cachyos/kernel-patches/master/${_major}"
-_nv_ver=620.85.02
-_nv_pkg="NVIDIA-Linux-x86_64-${_nv_ver}"
-_nv_open_pkg="NVIDIA-kernel-module-source-${_nv_ver}"
 source=(
     "$_srcname::git+https://github.com/Genarch-project/linux-genarch"
     "config"
@@ -166,6 +159,11 @@ if [ "$_build_zfs" = "yes" ]; then
 fi
 
 if [ "$_build_nvidia_open" = "yes" ]; then
+    _minor="${pkgver#*.}"
+    _major="${pkgver%%.*}.${_minor%%.*}"
+    _patchsource="https://raw.githubusercontent.com/cachyos/kernel-patches/master/${_major}"
+    _nv_ver=620.85.02
+    _nv_open_pkg="NVIDIA-kernel-module-source-${_nv_ver}"
     source+=("https://download.nvidia.com/XFree86/${_nv_open_pkg%"-$_nv_ver"}/${_nv_open_pkg}.tar.xz"
              "${_patchsource}/misc/nvidia/0001-fix-dsc-correct-RC-parameter-tables-to-match-VESA-DS.patch"
              "${_patchsource}/misc/nvidia/0002-fix-dp-add-Bigscreen-Beyond-VR-headset-to-WAR-databa.patch"
@@ -227,14 +225,13 @@ prepare() {
     echo "-$pkgrel" > localversion.10-pkgrel
     echo "${pkgbase#linux}" > localversion.20-pkgname
 
-    local src
+    local patch src
     for patch in "${source[@]}"; do
         patch="${patch%%::*}"
         src="${patch##*/}"
-        src="${src%.zst}"
         [[ $src = *.patch ]] || continue
         echo "Applying patch $src..."
-        if [[ "$patch" == "${_patchsource}"/misc/nvidia/* ]]; then
+        if [[ "$_build_nvidia_open" = "yes" && "$patch" == "${_patchsource}"/misc/nvidia/* ]]; then
             patch -Np1 < "../$src" -d "${srcdir}/${_nv_open_pkg}"
         else
             patch -Np1 < "../$src"
@@ -374,8 +371,8 @@ prepare() {
             --set-str DEFAULT_TCP_CONG bbr \
             -m NET_SCH_FQ_CODEL \
             -e NET_SCH_FQ \
-            -d CONFIG_DEFAULT_FQ_CODEL \
-            -e CONFIG_DEFAULT_FQ
+            -d DEFAULT_FQ_CODEL \
+            -e DEFAULT_FQ
     fi
 
     ### Select THP
@@ -395,10 +392,7 @@ prepare() {
             # modprobe configs
             zcat /proc/config.gz > ./.config
         else
-            warning "Your kernel was not compiled with IKPROC!"
-            warning "You cannot read the current config!"
-            warning "Aborting!"
-            exit
+            _die "Your kernel was not compiled with IKCONFIG_PROC (/proc/config.gz missing)."
         fi
     fi
 
@@ -516,13 +510,13 @@ prepare() {
     ### Select module signing policy
     if [ -n "$_module_sig_explicit" ]; then
         case "$_module_sig" in
-            auto)
-                scripts/config -e MODULE_SIG -e MODULE_SIG_ALL -d MODULE_SIG_FORCE \
-                    -e MODULE_SIG_SHA512 -d MODULE_SIG_SHA256 -d MODULE_SIG_SHA384 \
-                    -d MODULE_SIG_SHA3_256 -d MODULE_SIG_SHA3_384 -d MODULE_SIG_SHA3_512;;
-            force)
-                warning "_module_sig=force: MODULE_SIG_FORCE rejects every unsigned module - DKMS and any manually built out-of-tree module will not load unless signed with this build's key."
-                scripts/config -e MODULE_SIG -e MODULE_SIG_ALL -e MODULE_SIG_FORCE \
+            auto|force)
+                local _sig_force_flag="-d"
+                if [ "$_module_sig" = "force" ]; then
+                    warning "_module_sig=force: MODULE_SIG_FORCE rejects every unsigned module - DKMS and any manually built out-of-tree module will not load unless signed with this build's key."
+                    _sig_force_flag="-e"
+                fi
+                scripts/config -e MODULE_SIG -e MODULE_SIG_ALL "$_sig_force_flag" MODULE_SIG_FORCE \
                     -e MODULE_SIG_SHA512 -d MODULE_SIG_SHA256 -d MODULE_SIG_SHA384 \
                     -d MODULE_SIG_SHA3_256 -d MODULE_SIG_SHA3_384 -d MODULE_SIG_SHA3_512;;
             off)
@@ -676,11 +670,6 @@ build() {
     local _kernuname
     _kernuname=$(<version)
 
-    local profile
-    for profile in "${_profile_files[@]}"; do
-        [[ -f "${startdir}/${profile}" && -r "${startdir}/${profile}" && -s "${startdir}/${profile}" ]] ||
-            _die "Missing or invalid ${profile} beside the PKGBUILD."
-    done
     if [ "$_autofdo" = "yes" ]; then
         grep -qx 'CONFIG_AUTOFDO_CLANG=y' .config || _die "Prepare a kernel with CONFIG_AUTOFDO_CLANG=y."
         if [ -n "$_autofdo_profile_name" ]; then
@@ -706,15 +695,14 @@ build() {
     make "${BUILD_FLAGS[@]}" all
     make -C tools/bpf/bpftool vmlinux.h feature-clang-bpf-co-re=1
 
-    local MODULE_FLAGS=(
-       KERNEL_UNAME="${_kernuname}"
-       SYSSRC="${srcdir}/${_srcname}"
-       SYSOUT="${srcdir}/${_srcname}"
-    )
-
     if [ "$_build_nvidia_open" = "yes" ]; then
         cd "${srcdir}/${_nv_open_pkg}"
-        MODULE_FLAGS+=(IGNORE_CC_MISMATCH=yes)
+        local MODULE_FLAGS=(
+            KERNEL_UNAME="${_kernuname}"
+            SYSSRC="${srcdir}/${_srcname}"
+            SYSOUT="${srcdir}/${_srcname}"
+            IGNORE_CC_MISMATCH=yes
+        )
         CFLAGS= CXXFLAGS= LDFLAGS= make "${BUILD_FLAGS[@]}" "${MODULE_FLAGS[@]}" modules
     fi
 
@@ -913,14 +901,12 @@ _package-zfs(){
 
     _sign_modules "${modulesdir}"
     find "$pkgdir" -name '*.ko' -exec zstd --rm -19 -T0 {} +
-    #  sed -i -e "s/EXTRAMODULES='.*'/EXTRAMODULES='${pkgver}-${pkgbase}'/" "$startdir/zfs.install"
 }
 
 _package-nvidia-open(){
     pkgdesc="nvidia open modules of ${_nv_ver} driver for the ${pkgbase} kernel"
     depends=("$pkgbase=$_kernver" "nvidia-utils=${_nv_ver}" "libglvnd")
     provides=('NVIDIA-MODULE')
-    conflicts=("$pkgbase-nvidia")
     license=('MIT AND GPL-2.0-only')
 
     cd "$_srcname"
