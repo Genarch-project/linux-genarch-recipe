@@ -5,17 +5,7 @@
 # Contributor: Tobias Powalowski <tpowa@archlinux.org>
 # Contributor: Thomas Baechler <thomas@archlinux.org>
 
-### BUILD OPTIONS
-# Set these variables to ANYTHING that is not null or choose proper variable to enable them
-
-### Enable futex cache affinity (prefer waker's LLC on futex wakeup)
-: "${_futex_affine:=no}"
-
-### Enable AMD private color properties in amdgpu
-: "${_amd_private_color:=no}"
-
-### Explicitness tracking helper for opt-in/override knobs
-# Runs before defaults below land; sets _<knob>_explicit for each knob name.
+### Build knobs (full reference: docs/knobs.md)
 _capture_explicit() {
     local _k _knob_ref
     for _k in "$@"; do
@@ -27,192 +17,64 @@ _capture_explicit() {
 _capture_explicit _zswap _cpu_mitigations _kstack_erase _lsm_stack _module_sig \
     _sanitizer _lockdep _kmemleak _latency_tracers
 
-### Profile build variant
-# When enabled, appends -profile to pkgbase (e.g. linux-genarch-profile)
-# for side-by-side AutoFDO / Propeller training kernels.
+# Toolchain, LTO & PGO
+: "${_use_llvm_lto:=thin}"                  # thin | thin-dist | full | none
+: "${_autofdo:=yes}"
+: "${_autofdo_profile_name:=}"
+: "${_propeller:=yes}"
+: "${_propeller_profiles:=no}"              # auto | yes | no
 : "${_profile_build:=no}"
-
-### Crash-capture chain (opt-in)
-# Enables PSTORE_CONSOLE, WQ_WATCHDOG, PANIC_ON_OOPS, PANIC_TIMEOUT=10,
-# BOOTPARAM_HARDLOCKUP_PANIC, BOOTPARAM_SOFTLOCKUP_PANIC=1, MAGIC_SYSRQ_DEFAULT_ENABLE=0x1.
 : "${_capture_chain:=no}"
+: "${_processor_opt:=}"                     # GENERIC_V1..4 | ZEN4 | NATIVE
+: "${_kernel_cc_flags:="-march=native -mtune=native -falign-functions=32 -falign-loops=32 -ffp-contract=fast -funroll-loops -mprefer-vector-width=256 -Wno-ignored-attributes"}"
 
-### Host-derived tuning
-# Disables MAXSMP and sets NR_CPUS=_nr_cpus ([2, 512]). Also disables ZSWAP
-# unless _zswap was explicitly set (explicit user override wins).
+# Scheduler, timing & VM
+: "${_HZ_ticks:=600}"                       # 100 | 250 | 300 | 500 | 600 | 750 | 1000
+: "${_tickrate:=full}"                      # periodic | idle | full
+: "${_preempt:=full}"                       # full | lazy
+: "${_hugepage:=always}"                    # always | madvise
+: "${_futex_affine:=no}"
+: "${_zswap:=off}"                          # off | on | on:<comp>
+
+# AMD & host tuning
 : "${_host_tune:=yes}"
 _nr_cpus_explicit="${_nr_cpus+set}"
-: "${_nr_cpus:=192}"
-
-### Zswap policy
-# Values: off | on (= on:zstd) | on:<compressor> (deflate, lzo, 842, lz4, lz4hc, zstd).
-# Explicit value overrides _host_tune's ZSWAP=n default.
-: "${_zswap:=off}"
-
-### AMD pstate default mode
-# Values: active (3) | passive (2) | guided (4) | disabled (1).
-: "${_amd_pstate_mode:=active}"
-
-### Select BBR as the default TCP congestion control
-# Writes DEFAULT_TCP_CONG="bbr", DEFAULT_BBR, NET_SCH_FQ, and keeps CUBIC and
-# BBR3 as modules (BBR3 must stay =m to avoid BTF_ID collisions with tcp_bbr.c).
+: "${_nr_cpus:=192}"                        # 2..512
+: "${_amd_pstate_mode:=active}"             # active | passive | guided | disabled
+: "${_amd_private_color:=no}"
+: "${_per_gov:=no}"
 if [ -n "${_tcp_bbr3+set}" ] && [ -z "${_tcp_bbr+set}" ]; then
     _tcp_bbr="$_tcp_bbr3"
-    printf '>>> WARNING: _tcp_bbr3 is deprecated and no longer names a BBRv3; use _tcp_bbr (carrying over %s)\n' "$_tcp_bbr" >&2
+    printf '>>> WARNING: _tcp_bbr3 is deprecated; use _tcp_bbr (carrying over %s)\n' "$_tcp_bbr" >&2
 fi
 : "${_tcp_bbr:=yes}"
 
-### CPU mitigation policy
-# Build-time counterpart of `mitigations=`. Values: full | off.
-: "${_cpu_mitigations:=off}"
-
-### Opt-in hardening profile
-# Enables IOMMU_DEFAULT_DMA_STRICT, INIT_ON_FREE_DEFAULT_ON, BUG_ON_DATA_CORRUPTION.
+# Security & hardening
+: "${_cpu_mitigations:=off}"                # full | off
 : "${_hardened:=no}"
+: "${_use_kcfi:=no}"
+: "${_kstack_erase:=off}"                   # off | on
+: "${_lsm_stack:=default}"                  # default | minimal | apparmor | selinux | tomoyo
+: "${_module_sig:=auto}"                    # auto | force | off
 
-### Kernel stack erasure
-# Values: off | on.
-: "${_kstack_erase:=off}"
+# Diagnostics & debugging
+: "${_build_debug:=yes}"
+: "${_sanitizer:=none}"                     # none | kasan | kcsan | ubsan
+: "${_lockdep:=off}"                        # off | on
+: "${_kmemleak:=off}"                       # off | on | bootonly
+: "${_latency_tracers:=off}"                # off | on
 
-### LSM stacking order
-# Values: default | minimal | apparmor | selinux | tomoyo.
-: "${_lsm_stack:=default}"
-
-### Module signing policy
-# Values: auto | force | off.
-: "${_module_sig:=auto}"
-
-### Sanitizer (mutually exclusive)
-# Values: none | kasan | kcsan | ubsan.
-: "${_sanitizer:=none}"
-
-### Lockdep
-# Values: off | on.
-: "${_lockdep:=off}"
-
-### Kmemleak
-# Values: off | on | bootonly.
-: "${_kmemleak:=off}"
-
-### Latency tracers (IRQSOFF_TRACER + PREEMPT_TRACER)
-# Values: off | on.
-: "${_latency_tracers:=off}"
-
-### Tweak kernel options prior to a build via nconfig
+# Config workflow
 : "${_makenconfig:=no}"
-
-### Tweak kernel options prior to a build via xconfig
 : "${_makexconfig:=no}"
-
-# Compile ONLY used modules to VASTLYreduce the number of modules built
-# and the build time.
-#
-# To keep track of which modules are needed for your specific system/hardware,
-# give module_db script a try: https://aur.archlinux.org/packages/modprobed-db
-# This PKGBUILD read the database kept if it exists
-#
-# More at this wiki page ---> https://wiki.archlinux.org/index.php/Modprobed-db
 : "${_localmodcfg:=no}"
-
-# Path to the list of used modules
 : "${_localmodcfg_path:="$XDG_DATA_HOME/modprobed-db/modprobed.db"}"
-
-
-# Use the current kernel's .config file
-# Enabling this option will use the .config of the RUNNING kernel rather than
-# the ARCH defaults. Useful when the package gets updated and you already went
-# through the trouble of customizing your config options.  NOT recommended when
-# a new kernel is released, but again, convenient for package bumps.
 : "${_use_current:=no}"
 
-### Set performance governor as default
-: "${_per_gov:=no}"
-
-### Running with a 1000HZ, 750Hz, 600 Hz, 500Hz, 300Hz, 250Hz and 100Hz tick rate
-: "${_HZ_ticks:=600}"
-
-## Choose between periodic, idle or full
-### Full tickless can give higher performances in various cases but, depending on hardware, lower consistency.
-: "${_tickrate:=full}"
-
-## Choose between full, lazy or dynamic
-# Full: Makes all non-critical kernel code preemptible to reduce latency
-# Lazy: Same as full but instead of preempting immediately it waits for signals from the scheduler
-#       in an attempt to boost throughput.
-#       In practice, this doesn't seem to perform well as both throughput and latency suffer
-#       compared to full.
-: "${_preempt:=full}"
-
-### Transparent Hugepages
-# ATTENTION - one of two predefined values should be selected!
-# 'always' - always enable THP
-# 'madvise' - madvise, prevent applications from allocating more memory resources than necessary
-# More infos here:
-# https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/performance_tuning_guide/sect-red_hat_enterprise_linux-performance_tuning_guide-configuring_transparent_huge_pages
-: "${_hugepage:=always}"
-
-# CPU compiler optimizations - Defaults to native if left empty
-# - "native" (use compiler autodetection)
-# - "zen4" (Use znver4 compiler optimizations)
-# - "generic" (kernel's default - to share the package between machines with different CPU µarch as long as they are x86-64)
-: "${_processor_opt:=}"
-
-# Clang LTO mode, only available with the "llvm" compiler - options are "none", "full" or "thin".
-# ATTENTION - one of three predefined values should be selected!
-# "full: uses 1 thread for Linking, slow and uses more memory, theoretically with the highest performance gains."
-# "thin: uses multiple threads, faster and uses less memory, may have a lower runtime performance than Full."
-# "thin-dist: Similar to thin, but uses a distributed model rather than in-process: https://discourse.llvm.org/t/rfc-distributed-thinlto-build-for-kernel/85934"
-# "none: disable LTO
-: "${_use_llvm_lto:=thin}"
-
-# Baked compiler flags: recipe owns its flag set entirely (makepkg.conf flags
-# never reach kbuild). -O3 comes from config (CC_OPTIMIZE_FOR_PERFORMANCE_O3).
-: "${_kernel_cc_flags:="-march=native -mtune=native -falign-functions=32 -falign-loops=32 -ffp-contract=fast -funroll-loops -mprefer-vector-width=256 -Wno-ignored-attributes"}"
-
-# KCFI is a proposed forward-edge control-flow integrity scheme for
-# Clang, which is more suitable for kernel use than the existing CFI
-# scheme used by CONFIG_CFI_CLANG. kCFI doesn't require LTO, doesn't
-# alter function references to point to a jump table, and won't break
-# function address equality.
-: "${_use_kcfi:=no}"
-
-# Build the zfs module in to the kernel
+# Out-of-tree modules
 : "${_build_zfs:=no}"
-
-# Builds the open nvidia module and package it into a own base
-# This does replace the requirement of nvidia-open-dkms
-# Use this only if you have Turing+ GPU
 : "${_build_nvidia_open:=no}"
-
-# Builds the r8125 module and package it into its own package
-# Replaces requirement for r8125-dkms
 : "${_build_r8125:=no}"
-
-# Build a debug package with non-stripped vmlinux. Essential for PGO training.
-: "${_build_debug:=yes}"
-
-# Enable AUTOFDO_CLANG for the first compilation to create a kernel, which can be used for profiling
-# AutoFDO support is enabled by default. To consume a profile, place the
-# matching file beside PKGBUILD and set _autofdo_profile_name.
-: "${_autofdo:=yes}"
-
-# Name for the AutoFDO profile (a file beside PKGBUILD)
-: "${_autofdo_profile_name:=}"
-
-# Propeller on top of AutoFDO
-# 1. Keep the AutoFDO profile and _build_debug=yes. Enable _propeller=yes.
-# 2. Boot the training kernel and record the workload again without perf record -z.
-# 3. From the PKGBUILD directory, use the matching training kernel's vmlinux:
-#    generate_propeller_profiles --binary=/usr/src/debug/linux-genarch-profile/vmlinux \
-#        --profile=propeller.data --cc_profile=propeller_cc_profile.txt \
-#        --ld_profile=propeller_ld_profile.txt
-# 4. Set _propeller_profiles=yes to require both files and rebuild with the same AutoFDO profile.
-: "${_propeller:=yes}"
-
-# Enable after the Propeller profile pair has been generated.
-# auto uses a complete pair beside the PKGBUILD and trains if both are absent.
-# Use no to retrain with old files present, or yes to require both files.
-: "${_propeller_profiles:=no}"
 
 # ATTENTION: Do not modify after this line
 _die() {
