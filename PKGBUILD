@@ -8,19 +8,95 @@
 ### BUILD OPTIONS
 # Set these variables to ANYTHING that is not null or choose proper variable to enable them
 
-### Selecting CachyOS config
-: "${_cachy_config:=yes}"
+### Enable futex cache affinity (prefer waker's LLC on futex wakeup)
+: "${_futex_affine:=no}"
 
-### Selecting the CPU scheduler
-# ATTENTION - only one of the following values can be selected:
-# 'bore' - select 'Burst-Oriented Response Enhancer'
-# 'bmq' - select 'BMQ Scheduler'
-# 'hardened' - select 'BORE Scheduler hardened' ## kernel with hardened config and hardening patches with the bore scheduler
-# 'cachyos' - select 'CachyOS Default Scheduler (EEVDF)'
-# 'eevdf' - select 'EEVDF Scheduler'
-# 'rt' - select EEVDF, but includes a series of realtime patches
-# 'rt-bore' - select Burst-Oriented Response Enhancer, but includes a series of realtime patches
-: "${_cpusched:=cachyos}"
+### Enable AMD private color properties in amdgpu
+: "${_amd_private_color:=no}"
+
+### Explicitness tracking helper for opt-in/override knobs
+# Runs before defaults below land; sets _<knob>_explicit for each knob name.
+_capture_explicit() {
+    local _k _knob_ref
+    for _k in "$@"; do
+        local -n _knob_ref="$_k"
+        printf -v "${_k}_explicit" '%s' "${_knob_ref+set}"
+        unset -n _knob_ref
+    done
+}
+_capture_explicit _zswap _cpu_mitigations _kstack_erase _lsm_stack _module_sig \
+    _sanitizer _lockdep _kmemleak _latency_tracers
+
+### Profile build variant
+# When enabled, appends -profile to pkgbase (e.g. linux-genarch-profile)
+# for side-by-side AutoFDO / Propeller training kernels.
+: "${_profile_build:=no}"
+
+### Crash-capture chain (opt-in)
+# Enables PSTORE_CONSOLE, WQ_WATCHDOG, PANIC_ON_OOPS, PANIC_TIMEOUT=10,
+# BOOTPARAM_HARDLOCKUP_PANIC, BOOTPARAM_SOFTLOCKUP_PANIC=1, MAGIC_SYSRQ_DEFAULT_ENABLE=0x1.
+: "${_capture_chain:=no}"
+
+### Host-derived tuning
+# Disables MAXSMP and sets NR_CPUS=_nr_cpus ([2, 512]). Also disables ZSWAP
+# unless _zswap was explicitly set (explicit user override wins).
+: "${_host_tune:=yes}"
+_nr_cpus_explicit="${_nr_cpus+set}"
+: "${_nr_cpus:=192}"
+
+### Zswap policy
+# Values: off | on (= on:zstd) | on:<compressor> (deflate, lzo, 842, lz4, lz4hc, zstd).
+# Explicit value overrides _host_tune's ZSWAP=n default.
+: "${_zswap:=off}"
+
+### AMD pstate default mode
+# Values: active (3) | passive (2) | guided (4) | disabled (1).
+: "${_amd_pstate_mode:=active}"
+
+### Select BBR as the default TCP congestion control
+# Writes DEFAULT_TCP_CONG="bbr", DEFAULT_BBR, NET_SCH_FQ, and keeps CUBIC and
+# BBR3 as modules (BBR3 must stay =m to avoid BTF_ID collisions with tcp_bbr.c).
+if [ -n "${_tcp_bbr3+set}" ] && [ -z "${_tcp_bbr+set}" ]; then
+    _tcp_bbr="$_tcp_bbr3"
+    printf '>>> WARNING: _tcp_bbr3 is deprecated and no longer names a BBRv3; use _tcp_bbr (carrying over %s)\n' "$_tcp_bbr" >&2
+fi
+: "${_tcp_bbr:=yes}"
+
+### CPU mitigation policy
+# Build-time counterpart of `mitigations=`. Values: full | off.
+: "${_cpu_mitigations:=off}"
+
+### Opt-in hardening profile
+# Enables IOMMU_DEFAULT_DMA_STRICT, INIT_ON_FREE_DEFAULT_ON, BUG_ON_DATA_CORRUPTION.
+: "${_hardened:=no}"
+
+### Kernel stack erasure
+# Values: off | on.
+: "${_kstack_erase:=off}"
+
+### LSM stacking order
+# Values: default | minimal | apparmor | selinux | tomoyo.
+: "${_lsm_stack:=default}"
+
+### Module signing policy
+# Values: auto | force | off.
+: "${_module_sig:=auto}"
+
+### Sanitizer (mutually exclusive)
+# Values: none | kasan | kcsan | ubsan.
+: "${_sanitizer:=none}"
+
+### Lockdep
+# Values: off | on.
+: "${_lockdep:=off}"
+
+### Kmemleak
+# Values: off | on | bootonly.
+: "${_kmemleak:=off}"
+
+### Latency tracers (IRQSOFF_TRACER + PREEMPT_TRACER)
+# Values: off | on.
+: "${_latency_tracers:=off}"
 
 ### Tweak kernel options prior to a build via nconfig
 : "${_makenconfig:=no}"
@@ -49,14 +125,8 @@
 # a new kernel is released, but again, convenient for package bumps.
 : "${_use_current:=no}"
 
-### Enable KBUILD_CFLAGS -O3
-: "${_cc_harder:=yes}"
-
 ### Set performance governor as default
 : "${_per_gov:=no}"
-
-### Enable TCP_CONG_BBR3
-: "${_tcp_bbr3:=no}"
 
 ### Running with a 1000HZ, 750Hz, 600 Hz, 500Hz, 300Hz, 250Hz and 100Hz tick rate
 : "${_HZ_ticks:=1000}"
@@ -95,6 +165,10 @@
 # "none: disable LTO
 : "${_use_llvm_lto:=thin}"
 
+# Baked compiler flags: recipe owns its flag set entirely (makepkg.conf flags
+# never reach kbuild). -O3 comes from config (CC_OPTIMIZE_FOR_PERFORMANCE_O3).
+: "${_kernel_cc_flags:="-march=native -mtune=native -falign-functions=32 -falign-loops=32 -ffp-contract=fast -funroll-loops -mprefer-vector-width=256 -Wno-ignored-attributes"}"
+
 # Use suffix -lto only when requested by the user
 # yes - enable -lto suffix
 # no - disable -lto suffix
@@ -113,8 +187,6 @@
 : "${_use_kcfi:=no}"
 
 # Build the zfs module in to the kernel
-# WARNING: The ZFS module doesn't build with selected RT sched due to licensing issues.
-# If you use ZFS, refrain from building the RT kernel
 : "${_build_zfs:=no}"
 
 # Builds the open nvidia module and package it into a own base
@@ -179,6 +251,9 @@ else
 fi
 
 pkgbase="linux-$_pkgsuffix"
+if [ "$_profile_build" = "yes" ]; then
+    pkgbase+="-profile"
+fi
 _major=7.4
 _minor=0
 #_minorc=$((_minor+1))
@@ -242,11 +317,6 @@ if _is_lto_kernel; then
         LLVM=1
         LLVM_IAS=1
     )
-fi
-
-# WARNING The ZFS module doesn't build with selected RT sched due to licensing issues.
-if [[ "$_cpusched" = "rt" || "$_cpusched" = "rt-bore" ]]; then
-    unset _build_zfs
 fi
 
 # ZFS support
@@ -314,18 +384,6 @@ if [ "$_build_r8125" = "yes" ]; then
     source+=("git+https://github.com/aravance/r8125.git")
 fi
 
-## List of CachyOS schedulers
-case "$_cpusched" in
-    bore|rt-bore|hardened) # CachyOS Scheduler (BORE)
-        source+=("${_patchsource}/sched/0001-bore-cachy.patch");;&
-    bmq) ## Project C Scheduler
-        source+=("${_patchsource}/sched/0001-prjc-cachy.patch");;
-    hardened) ## Hardened Patches
-        source+=("${_patchsource}/misc/0001-hardened.patch");;
-    rt|rt-bore) ## RT patches
-        source+=("${_patchsource}/misc/0001-rt-i915.patch");;
-esac
-
 export KBUILD_BUILD_HOST=cachyos
 export KBUILD_BUILD_USER="$pkgbase"
 export KBUILD_BUILD_TIMESTAMP="$(date -Ru${SOURCE_DATE_EPOCH:+d @$SOURCE_DATE_EPOCH})"
@@ -360,6 +418,11 @@ prepare() {
     echo "Setting config..."
     cp ../config .config
 
+    if [ -f kernel/configs/genarch-amd-trim.config ]; then
+        echo "Applying in-tree AMD PC trim fragment..."
+        scripts/kconfig/merge_config.sh -m .config kernel/configs/genarch-amd-trim.config
+    fi
+
     ### Select CPU optimization
     if [ -n "$_processor_opt" ]; then
         MARCH="${_processor_opt^^}"
@@ -374,28 +437,33 @@ prepare() {
         scripts/config -d GENERIC_CPU -d MZEN4 -e X86_NATIVE_CPU
     fi
 
-    ### Selecting CachyOS config
-    if [ "$_cachy_config" = "yes" ]; then
-        echo "Enabling CachyOS config..."
-        scripts/config -e CACHY
-    fi
-
-    ### Selecting the CPU scheduler
-    case "$_cpusched" in
-        cachyos|bore|hardened) scripts/config -e SCHED_BORE;;
-        bmq) scripts/config -e SCHED_ALT -e SCHED_BMQ;;
-        eevdf) ;;
-        rt) scripts/config -e PREEMPT_RT;;
-        rt-bore) scripts/config -e SCHED_BORE -e PREEMPT_RT;;
-        *) _die "The value $_cpusched is invalid. Choose the correct one again.";;
-    esac
-
-    echo "Selecting ${_cpusched^^} CPU scheduler..."
+    ### Verify tree-owned scheduler symbols exist
+    grep -q '^config SCHED_BORE$' init/Kconfig || _die "Missing config SCHED_BORE in init/Kconfig."
+    grep -q '^config SCHED_POC_SELECTOR$' init/Kconfig || _die "Missing config SCHED_POC_SELECTOR in init/Kconfig."
 
     ### Enable KCFI
     if [ "$_use_kcfi" = "yes" ]; then
-        echo "Enabling kCFI"
-        scripts/config -e CFI
+        if [ "$_cpu_mitigations" = "off" ]; then
+            warning "kCFI: CFI_AUTO_DEFAULT dropped under _cpu_mitigations=off - FINEIBT needs MITIGATION_RETPOLINE, which the mitigations strip removes. kCFI itself (CFI) stays on."
+            echo "Enabling kCFI (without CFI_AUTO_DEFAULT: _cpu_mitigations=off)"
+            scripts/config -e CFI -d CFI_AUTO_DEFAULT
+        else
+            for _kcfi_dep in X86_KERNEL_IBT MITIGATION_RETPOLINE; do
+                grep -q "^CONFIG_${_kcfi_dep}=y" .config ||
+                    _die "kCFI (_use_kcfi=yes): CFI_AUTO_DEFAULT depends on FINEIBT (X86_KERNEL_IBT && CFI && MITIGATION_RETPOLINE), but the base config leaves ${_kcfi_dep} off."
+            done
+            echo "Enabling kCFI"
+            scripts/config -e CFI -e CFI_AUTO_DEFAULT
+        fi
+    fi
+
+    ### Select CPU mitigation policy
+    if [ -n "$_cpu_mitigations_explicit" ]; then
+        case "$_cpu_mitigations" in
+            full) scripts/config -e CPU_MITIGATIONS;;
+            off)  scripts/config -d CPU_MITIGATIONS;;
+            *)    _die "The value '$_cpu_mitigations' is invalid for _cpu_mitigations. Accepted: full, off.";;
+        esac
     fi
 
     ### Select LLVM level
@@ -428,6 +496,16 @@ prepare() {
             -e CPU_FREQ_DEFAULT_GOV_PERFORMANCE
     fi
 
+    ### Select AMD pstate default mode
+    case "$_amd_pstate_mode" in
+        active)   scripts/config --set-val X86_AMD_PSTATE_DEFAULT_MODE 3;;
+        passive)  scripts/config --set-val X86_AMD_PSTATE_DEFAULT_MODE 2;;
+        guided)   scripts/config --set-val X86_AMD_PSTATE_DEFAULT_MODE 4;;
+        disabled) scripts/config --set-val X86_AMD_PSTATE_DEFAULT_MODE 1;;
+        *)
+            _die "The value '$_amd_pstate_mode' is invalid for _amd_pstate_mode. Accepted: active, passive, guided, disabled.";;
+    esac
+
     ### Select tick type
     case "$_tickrate" in
         periodic) scripts/config -d NO_HZ_IDLE -d NO_HZ_FULL -d NO_HZ -d NO_HZ_COMMON -e HZ_PERIODIC;;
@@ -439,31 +517,33 @@ prepare() {
     echo "Selecting '$_tickrate' tick type..."
 
     ### Select preempt type
+    case "$_preempt" in
+        full) scripts/config -e PREEMPT -d PREEMPT_LAZY;;
+        lazy) scripts/config -d PREEMPT -e PREEMPT_LAZY;;
+        *) _die "The value '$_preempt' is invalid. Choose the correct one again.";;
+    esac
 
-    # We should not set up the PREEMPT for RT kernels
-    if [[ "$_cpusched" != "rt" && "$_cpusched" != "rt-bore" ]]; then
-        case "$_preempt" in
-            full) scripts/config -e PREEMPT -d PREEMPT_LAZY;;
-            lazy) scripts/config -d PREEMPT -e PREEMPT_LAZY;;
-            *) _die "The value '$_preempt' is invalid. Choose the correct one again.";;
-        esac
+    echo "Selecting '$_preempt' preempt type..."
 
-        echo "Selecting '$_preempt' preempt type..."
+    ### Enable futex cache affinity
+    if [ "$_futex_affine" = "yes" ]; then
+        echo "Enabling SCHED_FUTEX_AFFINE..."
+        scripts/config -e SCHED_FUTEX_AFFINE
     fi
 
-    ### Enable O3
-    if [ "$_cc_harder" = "yes" ]; then
-        echo "Enabling KBUILD_CFLAGS -O3..."
-        scripts/config -d CC_OPTIMIZE_FOR_PERFORMANCE \
-            -e CC_OPTIMIZE_FOR_PERFORMANCE_O3
+    ### Enable AMD private color
+    if [ "$_amd_private_color" = "yes" ]; then
+        echo "Enabling AMD_PRIVATE_COLOR..."
+        scripts/config -e AMD_PRIVATE_COLOR
     fi
 
-    ### Enable bbr3
-    if [ "$_tcp_bbr3" = "yes" ]; then
-        echo "Disabling TCP_CONG_CUBIC..."
+    ### Select BBR as the default congestion control
+    if [ "$_tcp_bbr" = "yes" ]; then
+        echo "Selecting BBR as the default TCP congestion control..."
         scripts/config -m TCP_CONG_CUBIC \
             -d DEFAULT_CUBIC \
             -e TCP_CONG_BBR \
+            -m TCP_CONG_BBR3 \
             -e DEFAULT_BBR \
             --set-str DEFAULT_TCP_CONG bbr \
             -m NET_SCH_FQ_CODEL \
@@ -513,6 +593,160 @@ prepare() {
     fi
     if [ "$_propeller" = "yes" ]; then
         scripts/config -e PROPELLER_CLANG
+    fi
+
+    ### Crash-capture chain (opt-in)
+    if [ "$_capture_chain" = "yes" ]; then
+        echo "Wiring the crash-capture chain..."
+        scripts/config -e PSTORE_CONSOLE -e WQ_WATCHDOG \
+            -e PANIC_ON_OOPS --set-val PANIC_TIMEOUT 10 \
+            -e BOOTPARAM_HARDLOCKUP_PANIC --set-val BOOTPARAM_SOFTLOCKUP_PANIC 1 \
+            --set-val MAGIC_SYSRQ_DEFAULT_ENABLE 0x1
+    else
+        scripts/config -d PSTORE_CONSOLE -d WQ_WATCHDOG -d PANIC_ON_OOPS \
+            --set-val PANIC_TIMEOUT 0 -d BOOTPARAM_HARDLOCKUP_PANIC \
+            --set-val BOOTPARAM_SOFTLOCKUP_PANIC 0 \
+            --set-val MAGIC_SYSRQ_DEFAULT_ENABLE 0x0
+    fi
+
+    ### Select zswap policy
+    if [ -n "$_zswap_explicit" ]; then
+        case "$_zswap" in
+            off)
+                scripts/config -d ZSWAP;;
+            on|on:*)
+                _zswap_comp="${_zswap#on:}"
+                [ "$_zswap" = "on" ] && _zswap_comp=zstd
+                case "$_zswap_comp" in
+                    deflate) _zswap_member=DEFLATE;;
+                    lzo)     _zswap_member=LZO;;
+                    842)     _zswap_member=842;;
+                    lz4)     _zswap_member=LZ4;;
+                    lz4hc)   _zswap_member=LZ4HC;;
+                    zstd)    _zswap_member=ZSTD;;
+                    *) _die "The value '$_zswap' is invalid for _zswap: unknown compressor '$_zswap_comp'. Accepted: deflate, lzo, 842, lz4, lz4hc, zstd.";;
+                esac
+                scripts/config -e ZSWAP -e ZSWAP_DEFAULT_ON -e ZSWAP_SHRINKER_DEFAULT_ON \
+                    -d ZSWAP_COMPRESSOR_DEFAULT_DEFLATE -d ZSWAP_COMPRESSOR_DEFAULT_LZO \
+                    -d ZSWAP_COMPRESSOR_DEFAULT_842 -d ZSWAP_COMPRESSOR_DEFAULT_LZ4 \
+                    -d ZSWAP_COMPRESSOR_DEFAULT_LZ4HC -d ZSWAP_COMPRESSOR_DEFAULT_ZSTD \
+                    -e "ZSWAP_COMPRESSOR_DEFAULT_${_zswap_member}";;
+            *)
+                _die "The value '$_zswap' is invalid for _zswap. Accepted: off, on, or on:<compressor> with <compressor> one of deflate, lzo, 842, lz4, lz4hc, zstd.";;
+        esac
+        if [ "$_host_tune" = "yes" ]; then
+            echo "_zswap=$_zswap overrides _host_tune's ZSWAP=n policy."
+        fi
+    fi
+
+    ### Host-derived tuning
+    if [ "$_host_tune" = "yes" ]; then
+        if ! [[ "$_nr_cpus" =~ ^[0-9]+$ ]] || [ "$_nr_cpus" -lt 2 ] || [ "$_nr_cpus" -gt 512 ]; then
+            _die "_nr_cpus must be an integer in [2, 512] (got '$_nr_cpus'); with MAXSMP disabled that is the range arch/x86/Kconfig accepts for NR_CPUS."
+        fi
+        echo "Applying host tuning (NR_CPUS=$_nr_cpus)..."
+        if [ -n "$_zswap_explicit" ]; then
+            scripts/config -d MAXSMP --set-val NR_CPUS "$_nr_cpus"
+        else
+            scripts/config -d ZSWAP -d MAXSMP --set-val NR_CPUS "$_nr_cpus"
+        fi
+    elif [ -n "$_nr_cpus_explicit" ]; then
+        _die "_nr_cpus=$_nr_cpus was set explicitly, but _host_tune=$_host_tune: _nr_cpus is only applied by the host-tuning block. Set _host_tune=yes or drop _nr_cpus."
+    fi
+
+    ### Opt-in hardening profile
+    if [ "$_hardened" = "yes" ]; then
+        echo "Enabling the opt-in hardening profile..."
+        scripts/config -d IOMMU_DEFAULT_DMA_LAZY -e IOMMU_DEFAULT_DMA_STRICT \
+            -e INIT_ON_FREE_DEFAULT_ON -e BUG_ON_DATA_CORRUPTION
+    fi
+
+    ### Kernel stack erasure
+    if [ -n "$_kstack_erase_explicit" ]; then
+        case "$_kstack_erase" in
+            on)  scripts/config -e KSTACK_ERASE;;
+            off) scripts/config -d KSTACK_ERASE;;
+            *)   _die "The value '$_kstack_erase' is invalid for _kstack_erase. Accepted: off, on.";;
+        esac
+    fi
+
+    ### Select LSM stacking order
+    if [ -n "$_lsm_stack_explicit" ]; then
+        case "$_lsm_stack" in
+            default)  _lsm_value="landlock,lockdown,yama,integrity,bpf";;
+            minimal)  _lsm_value="landlock,lockdown,yama,bpf";;
+            apparmor) _lsm_value="landlock,lockdown,yama,apparmor,integrity,bpf"
+                      scripts/config -e SECURITY_APPARMOR;;
+            selinux)  _lsm_value="landlock,lockdown,yama,selinux,integrity,bpf"
+                      scripts/config -e SECURITY_SELINUX;;
+            tomoyo)   _lsm_value="landlock,lockdown,yama,tomoyo,integrity,bpf"
+                      scripts/config -e SECURITY_TOMOYO;;
+            *)
+                _die "The value '$_lsm_stack' is invalid for _lsm_stack. Accepted: default, minimal, apparmor, selinux, tomoyo.";;
+        esac
+        scripts/config --set-str LSM "$_lsm_value"
+    fi
+
+    ### Select module signing policy
+    if [ -n "$_module_sig_explicit" ]; then
+        case "$_module_sig" in
+            auto)
+                scripts/config -e MODULE_SIG -e MODULE_SIG_ALL -d MODULE_SIG_FORCE \
+                    -e MODULE_SIG_SHA512 -d MODULE_SIG_SHA256 -d MODULE_SIG_SHA384 \
+                    -d MODULE_SIG_SHA3_256 -d MODULE_SIG_SHA3_384 -d MODULE_SIG_SHA3_512;;
+            force)
+                warning "_module_sig=force: MODULE_SIG_FORCE rejects every unsigned module - DKMS and any manually built out-of-tree module will not load unless signed with this build's key."
+                scripts/config -e MODULE_SIG -e MODULE_SIG_ALL -e MODULE_SIG_FORCE \
+                    -e MODULE_SIG_SHA512 -d MODULE_SIG_SHA256 -d MODULE_SIG_SHA384 \
+                    -d MODULE_SIG_SHA3_256 -d MODULE_SIG_SHA3_384 -d MODULE_SIG_SHA3_512;;
+            off)
+                scripts/config -d MODULE_SIG -d MODULE_SIG_ALL -d MODULE_SIG_FORCE;;
+            *)
+                _die "The value '$_module_sig' is invalid for _module_sig. Accepted: auto, force, off.";;
+        esac
+    fi
+
+    ### Select sanitizer
+    if [ -n "$_sanitizer_explicit" ]; then
+        case "$_sanitizer" in
+            none)  scripts/config -d KASAN -d KCSAN -d UBSAN;;
+            kasan) scripts/config -d KCSAN -d UBSAN -e KASAN -e KASAN_GENERIC;;
+            kcsan) scripts/config -d KASAN -d UBSAN -e KCSAN;;
+            ubsan) scripts/config -d KASAN -d KCSAN -e UBSAN;;
+            *)
+                _die "The value '$_sanitizer' is invalid for _sanitizer. Accepted: none, kasan, kcsan, ubsan.";;
+        esac
+    fi
+
+    ### Select lockdep
+    if [ -n "$_lockdep_explicit" ]; then
+        case "$_lockdep" in
+            on)  scripts/config -e PROVE_LOCKING -e DEBUG_LOCK_ALLOC -e DEBUG_ATOMIC_SLEEP;;
+            off) scripts/config -d PROVE_LOCKING -d DEBUG_LOCK_ALLOC -d DEBUG_ATOMIC_SLEEP;;
+            *)
+                _die "The value '$_lockdep' is invalid for _lockdep. Accepted: off, on.";;
+        esac
+    fi
+
+    ### Select kmemleak
+    if [ -n "$_kmemleak_explicit" ]; then
+        case "$_kmemleak" in
+            off)      scripts/config -d DEBUG_KMEMLEAK -d DEBUG_KMEMLEAK_DEFAULT_OFF;;
+            on)       scripts/config -e DEBUG_KMEMLEAK -d DEBUG_KMEMLEAK_DEFAULT_OFF;;
+            bootonly) scripts/config -e DEBUG_KMEMLEAK -e DEBUG_KMEMLEAK_DEFAULT_OFF;;
+            *)
+                _die "The value '$_kmemleak' is invalid for _kmemleak. Accepted: off, on, bootonly.";;
+        esac
+    fi
+
+    ### Select latency tracers
+    if [ -n "$_latency_tracers_explicit" ]; then
+        case "$_latency_tracers" in
+            on)  scripts/config -e IRQSOFF_TRACER -e PREEMPT_TRACER;;
+            off) scripts/config -d IRQSOFF_TRACER -d PREEMPT_TRACER;;
+            *)
+                _die "The value '$_latency_tracers' is invalid for _latency_tracers. Accepted: off, on.";;
+        esac
     fi
 
     ### Rewrite configuration
@@ -584,12 +818,14 @@ build() {
         fi
     fi
 
+    BUILD_FLAGS+=("KCFLAGS=${_kernel_cc_flags}")
+    echo "Baked kbuild flags: ${BUILD_FLAGS[-1]}"
+
     make "${BUILD_FLAGS[@]}" -j"$(nproc)" all
     make -C tools/bpf/bpftool vmlinux.h feature-clang-bpf-co-re=1
 
     local MODULE_FLAGS=(
        KERNEL_UNAME="${_kernuname}"
-       IGNORE_PREEMPT_RT_PRESENCE=1
        SYSSRC="${srcdir}/${_srcname}"
        SYSOUT="${srcdir}/${_srcname}"
     )
