@@ -129,7 +129,7 @@ fi
 : "${_per_gov:=no}"
 
 ### Running with a 1000HZ, 750Hz, 600 Hz, 500Hz, 300Hz, 250Hz and 100Hz tick rate
-: "${_HZ_ticks:=1000}"
+: "${_HZ_ticks:=600}"
 
 ## Choose between periodic, idle or full
 ### Full tickless can give higher performances in various cases but, depending on hardware, lower consistency.
@@ -169,16 +169,6 @@ fi
 # never reach kbuild). -O3 comes from config (CC_OPTIMIZE_FOR_PERFORMANCE_O3).
 : "${_kernel_cc_flags:="-march=native -mtune=native -falign-functions=32 -falign-loops=32 -ffp-contract=fast -funroll-loops -mprefer-vector-width=256 -Wno-ignored-attributes"}"
 
-# Use suffix -lto only when requested by the user
-# yes - enable -lto suffix
-# no - disable -lto suffix
-# https://github.com/CachyOS/linux-cachyos/issues/36
-: "${_use_lto_suffix:=no}"
-
-# Use suffix -gcc when requested by the user
-# Enabled by default to show the difference between LTO kernels and GCC kernels
-: "${_use_gcc_suffix:=yes}"
-
 # KCFI is a proposed forward-edge control-flow integrity scheme for
 # Clang, which is more suitable for kernel use than the existing CFI
 # scheme used by CONFIG_CFI_CLANG. kCFI doesn't require LTO, doesn't
@@ -194,86 +184,80 @@ fi
 # Use this only if you have Turing+ GPU
 : "${_build_nvidia_open:=no}"
 
-# Builds the closed nvidia module of the 580xx legacy driver and package it into a own base
-# This does replace the requirement of nvidia-580xx-dkms
-# Use this for Maxwell, Pascal and Volta GPUs
-: "${_build_nvidia_580xx:=no}"
-
 # Builds the r8125 module and package it into its own package
 # Replaces requirement for r8125-dkms
 : "${_build_r8125:=no}"
 
-# Build a debug package with non-stripped vmlinux
-: "${_build_debug:=no}"
+# Build a debug package with non-stripped vmlinux. Essential for PGO training.
+: "${_build_debug:=yes}"
 
 # Enable AUTOFDO_CLANG for the first compilation to create a kernel, which can be used for profiling
-# Workflow:
-# https://cachyos.org/blog/2411-kernel-autofdo/
-# 1. Compile Kernel with _autofdo=yes and _build_debug=yes
-# 2. Boot the kernel in QEMU or on your system, see Workload
-# 3. Profile the kernel and convert the profile, see Generating the Profile for AutoFDO
-# 4. Put the profile beside the PKGBUILD and set _autofdo_profile_name to its filename.
-# 5. Run updpkgsums with the same options as makepkg whenever profile inputs change.
-: "${_autofdo:=no}"
+# AutoFDO support is enabled by default. To consume a profile, place the
+# matching file beside PKGBUILD and set _autofdo_profile_name.
+: "${_autofdo:=yes}"
 
-# Name for the AutoFDO profile
+# Name for the AutoFDO profile (a file beside PKGBUILD)
 : "${_autofdo_profile_name:=}"
 
 # Propeller on top of AutoFDO
 # 1. Keep the AutoFDO profile and _build_debug=yes. Enable _propeller=yes.
 # 2. Boot the training kernel and record the workload again without perf record -z.
 # 3. From the PKGBUILD directory, use the matching training kernel's vmlinux:
-#    generate_propeller_profiles --binary=/usr/src/debug/linux-cachyos/vmlinux \
+#    generate_propeller_profiles --binary=/usr/src/debug/linux-genarch-profile/vmlinux \
 #        --profile=propeller.data --cc_profile=propeller_cc_profile.txt \
 #        --ld_profile=propeller_ld_profile.txt
-# 4. Set _propeller_profiles=yes to require both files, run updpkgsums and rebuild
-#    with the same AutoFDO profile. Use makepkg without -e to stage new files.
-: "${_propeller:=no}"
+# 4. Set _propeller_profiles=yes to require both files and rebuild with the same AutoFDO profile.
+: "${_propeller:=yes}"
 
+# Enable after the Propeller profile pair has been generated.
 # auto uses a complete pair beside the PKGBUILD and trains if both are absent.
 # Use no to retrain with old files present, or yes to require both files.
-: "${_propeller_profiles:=auto}"
+: "${_propeller_profiles:=no}"
 
 # ATTENTION: Do not modify after this line
-_die() { error "$@" ; exit 1; }
+_die() {
+    if declare -F error >/dev/null; then error "$@"; else printf '==> ERROR: %s\n' "$*" >&2; fi
+    exit 1
+}
 
 _is_lto_kernel() {
     [[ "$_use_llvm_lto" = "thin" || "$_use_llvm_lto" = "full"  || "$_use_llvm_lto" = "thin-dist" ]]
     return $?
 }
 
-if _is_lto_kernel && [ "$_use_lto_suffix" = "yes"  ]; then
-    _pkgsuffix=cachyos-lto
-elif ! _is_lto_kernel && [ "$_use_gcc_suffix" = "yes" ]; then
-    _pkgsuffix=cachyos-gcc
-else
-    _pkgsuffix=cachyos
+pkgbase="linux-genarch"
+if [ "$_profile_build" = "yes" ]; then
+    pkgbase="linux-genarch-profile"
 fi
 
-pkgbase="linux-$_pkgsuffix"
-if [ "$_profile_build" = "yes" ]; then
-    pkgbase+="-profile"
-fi
-_major=7.4
-_minor=0
-#_minorc=$((_minor+1))
-#_rcver=rc8
-pkgver=${_major}.${_minor}
-_tagrel=5
-pkgrel=6
-_srcname=cachyos-${_major}.${_minor}-${_tagrel}
-pkgdesc='Linux EEVDF + LTO + AutoFDO Cachy Sauce Kernel by CachyOS with other patches and improvements.'
+pkgver=7.4.rc2
+pkgrel=1
+_srcname="linux-genarch"
+pkgdesc='Linux Genarch kernel (Clang/ThinLTO + BORE + AutoFDO/Propeller)'
 _kernver="$pkgver-$pkgrel"
-_kernuname="${pkgver}-${_pkgsuffix}"
 arch=('x86_64')
-url="https://github.com/CachyOS/linux-cachyos"
+url="https://github.com/Genarch-project/linux-genarch"
 license=('GPL-2.0-only')
 options=('!strip' '!debug' '!lto')
+
+pkgver() {
+    cd "$_srcname"
+    local _ver
+    _ver=$(make -s kernelversion 2>/dev/null || awk '/^VERSION =/{v=$3} /^PATCHLEVEL =/{p=$3} /^SUBLEVEL =/{s=$3} /^EXTRAVERSION =/{e=$3} END {print v"."p"."s e}' Makefile)
+
+    # 7.4.0-rc1 -> 7.4.rc1 for standard Arch version ordering (ensuring 7.4.rcX < 7.4.0)
+    if [[ "$_ver" =~ ^([0-9]+)\.([0-9]+)\.0(-rc[0-9]+.*) ]]; then
+        _ver="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]#-}"
+    fi
+    printf '%s' "${_ver//-/.}"
+}
+
 makedepends=(
   bc
   binutils
   cpio
   gettext
+  git
   glibc
   libelf
   libgcc
@@ -291,26 +275,21 @@ makedepends=(
   zstd
 )
 
+_minor="${pkgver#*.}"
+_major="${pkgver%%.*}.${_minor%%.*}"
 _patchsource="https://raw.githubusercontent.com/cachyos/kernel-patches/master/${_major}"
 _nv_ver=620.85.02
 _nv_pkg="NVIDIA-Linux-x86_64-${_nv_ver}"
 _nv_open_pkg="NVIDIA-kernel-module-source-${_nv_ver}"
-_nv_580xx_ver=580.196.11
-_nv_580xx_pkg="NVIDIA-Linux-x86_64-${_nv_580xx_ver}"
 source=(
-    "https://github.com/CachyOS/linux/releases/download/${_srcname}/${_srcname}.tar.gz"{,.asc}
+    "$_srcname::git+https://github.com/Genarch-project/linux-genarch"
     "config"
-)
-validpgpkeys=(
-  E18447AC260021D31F3FF6C4C8A2A4774B8B63C4  # Eric Naim <dnaim@cachyos.org>
-  E8B9AA39F054E30E8290D492C3C4820857F654FE  # Peter Jung <admin@ptr1337.dev>
-  FA8F4EED8E0A3C02E087A18E886DC30D41BCA90F  # Peter Jung <ptr1337@cachyos.org>
+    "dkms-clang.patch"
 )
 
 # LLVM makedepends
 if _is_lto_kernel; then
     makedepends+=(clang llvm lld)
-    source+=("${_patchsource}/misc/dkms-clang.patch")
     BUILD_FLAGS=(
         CC=clang
         LD=ld.lld
@@ -321,24 +300,14 @@ fi
 
 # ZFS support
 if [ "$_build_zfs" = "yes" ]; then
-    makedepends+=(git)
     source+=("git+https://github.com/cachyos/zfs.git#commit=ee9e4c47d2e1693b5c74ddceda8b528be3870b73")
 fi
-
 
 if [ "$_build_nvidia_open" = "yes" ]; then
     source+=("https://download.nvidia.com/XFree86/${_nv_open_pkg%"-$_nv_ver"}/${_nv_open_pkg}.tar.xz"
              "${_patchsource}/misc/nvidia/0001-fix-dsc-correct-RC-parameter-tables-to-match-VESA-DS.patch"
              "${_patchsource}/misc/nvidia/0002-fix-dp-add-Bigscreen-Beyond-VR-headset-to-WAR-databa.patch"
              "${_patchsource}/misc/nvidia/0006-fix-rmapi-insert-DMA-mapping-before-DevMemoryTable-e.patch")
-fi
-
-if [ "$_build_nvidia_580xx" = "yes" ]; then
-    source+=("https://us.download.nvidia.com/XFree86/Linux-x86_64/${_nv_580xx_ver}/${_nv_580xx_pkg}.run"
-             "${_patchsource}/misc/nvidia-580xx/0001-Enable-atomic-kernel-modesetting-by-default.patch"
-             "${_patchsource}/misc/nvidia-580xx/0002-fix-hw-cursor-kde.patch"
-             "${_patchsource}/misc/nvidia-580xx/0003-Fix-build-on-Linux-7.4.patch"
-             "${_patchsource}/misc/nvidia-580xx/0005-uvm-Guard-bottom-half-queue-flush-on-suspend.patch")
 fi
 
 if [[ $_autofdo = yes || $_propeller = yes ]] && ! _is_lto_kernel; then
@@ -348,7 +317,9 @@ if [[ $_autofdo = yes || $_propeller = yes ]] && ! _is_lto_kernel; then
     _propeller_profiles=no
 fi
 
-# Keep the selected profiles in source so makepkg verifies their checksums.
+# Validate profile files beside the PKGBUILD without placing them in source[]
+# so b2sums stays stable across all PGO phases.
+_profile_dir="${startdir:-.}"
 _profile_files=()
 if [[ $_autofdo = yes && -n $_autofdo_profile_name ]]; then
     _profile_files+=("$_autofdo_profile_name")
@@ -357,8 +328,8 @@ fi
 if [[ $_propeller = yes ]]; then
     case "$_propeller_profiles" in
         auto)
-            if [[ -e propeller_cc_profile.txt || -e propeller_ld_profile.txt ||
-                  -L propeller_cc_profile.txt || -L propeller_ld_profile.txt ]]; then
+            if [[ -e "${_profile_dir}/propeller_cc_profile.txt" || -e "${_profile_dir}/propeller_ld_profile.txt" ||
+                  -L "${_profile_dir}/propeller_cc_profile.txt" || -L "${_profile_dir}/propeller_ld_profile.txt" ]]; then
                 _propeller_profiles=yes
             else
                 _propeller_profiles=no
@@ -375,24 +346,19 @@ fi
 
 for _profile in "${_profile_files[@]}"; do
     [[ $_profile != */* ]] || _die "Use a profile filename beside the PKGBUILD: $_profile"
-    [[ -f $_profile && -r $_profile && -s $_profile ]] ||
+    [[ -f "${_profile_dir}/${_profile}" && -r "${_profile_dir}/${_profile}" && -s "${_profile_dir}/${_profile}" ]] ||
         _die "Missing, unreadable or empty profile beside the PKGBUILD: $_profile"
-    source+=("$_profile")
 done
 
 if [ "$_build_r8125" = "yes" ]; then
     source+=("git+https://github.com/aravance/r8125.git")
 fi
 
-export KBUILD_BUILD_HOST=cachyos
+export KBUILD_BUILD_HOST=genarch
 export KBUILD_BUILD_USER="$pkgbase"
 export KBUILD_BUILD_TIMESTAMP="$(date -Ru${SOURCE_DATE_EPOCH:+d @$SOURCE_DATE_EPOCH})"
 
 prepare() {
-    if [ "$_build_nvidia_580xx" = "yes" ]; then
-        sh "${_nv_580xx_pkg}.run" --extract-only
-    fi
-
     cd "$_srcname"
 
     echo "Setting version..."
@@ -408,8 +374,6 @@ prepare() {
         echo "Applying patch $src..."
         if [[ "$patch" == "${_patchsource}"/misc/nvidia/* ]]; then
             patch -Np1 < "../$src" -d "${srcdir}/${_nv_open_pkg}"
-        elif [[ "$patch" == "${_patchsource}"/misc/nvidia-580xx/* ]]; then
-            patch -Np1 < "../$src" -d "${srcdir}/${_nv_580xx_pkg}/kernel"
         else
             patch -Np1 < "../$src"
         fi
@@ -792,27 +756,81 @@ _sign_modules() {
         -exec "${sign_script}" "${hash_algo}" "${sign_key}" "${sign_cert}" '{}' \;
 }
 
+_compute_pgo_stamp() {
+    local _afdo_state="off"
+    if [ "${_autofdo:-}" = "yes" ]; then
+        if [ -n "${_autofdo_profile_name:-}" ]; then
+            local _afdo_hash
+            _afdo_hash=$(b2sum "${startdir}/${_autofdo_profile_name}")
+            _afdo_state="use:${_afdo_hash%% *}"
+        else
+            _afdo_state="collect"
+        fi
+    fi
+
+    local _prop_state="off"
+    if [ "${_propeller:-}" = "yes" ]; then
+        if [ "${_propeller_profiles:-}" = "yes" ]; then
+            local _prop_cc_hash _prop_ld_hash
+            _prop_cc_hash=$(b2sum "${startdir}/propeller_cc_profile.txt")
+            _prop_ld_hash=$(b2sum "${startdir}/propeller_ld_profile.txt")
+            _prop_state="use:${_prop_cc_hash%% *},${_prop_ld_hash%% *}"
+        else
+            _prop_state="collect"
+        fi
+    fi
+
+    printf 'autofdo=%s;propeller=%s\n' "$_afdo_state" "$_prop_state"
+}
+
+# Kbuild's if_changed_dep tracks command strings and header deps, not the
+# contents of -fprofile-sample-use=<file>. Reusing a dirty $srcdir across
+# updated PGO profiles mixes objects with different ProfileSummary metadata
+# and fails ThinLTO linking; wipe stale objects whenever the profile changes.
+_ensure_clean_pgo_tree() {
+    local _stamp_file=".pgo-profile.stamp"
+    local _wanted_stamp
+    _wanted_stamp=$(_compute_pgo_stamp)
+
+    local _existing_obj
+    _existing_obj=$(find . -path ./.git -prune -o -name '*.o' -print -quit)
+    if [ -n "$_existing_obj" ]; then
+        local _current_stamp=""
+        if [ -f "$_stamp_file" ]; then
+            _current_stamp=$(<"$_stamp_file")
+        fi
+        if [ "$_current_stamp" != "$_wanted_stamp" ]; then
+            echo "WARNING: PGO profile state changed or un-stamped objects found (${_existing_obj}); running make clean to prevent ThinLTO ProfileSummary mismatch..."
+            make "${BUILD_FLAGS[@]}" clean
+        fi
+    fi
+
+    printf '%s\n' "$_wanted_stamp" > "$_stamp_file"
+}
+
 build() {
     cd "$_srcname"
 
-    # makepkg -e skips prepare() and source extraction.
+    local _kernuname
+    _kernuname=$(<version)
+
     local profile
     for profile in "${_profile_files[@]}"; do
-        [[ -f $srcdir/$profile && -r $srcdir/$profile && -s $srcdir/$profile ]] ||
-            _die "Missing or invalid $profile in srcdir. Rerun makepkg without -e."
+        [[ -f "${startdir}/${profile}" && -r "${startdir}/${profile}" && -s "${startdir}/${profile}" ]] ||
+            _die "Missing or invalid ${profile} beside the PKGBUILD."
     done
     if [ "$_autofdo" = "yes" ]; then
         grep -qx 'CONFIG_AUTOFDO_CLANG=y' .config || _die "Prepare a kernel with CONFIG_AUTOFDO_CLANG=y."
         if [ -n "$_autofdo_profile_name" ]; then
             echo "Using AutoFDO profile $_autofdo_profile_name..."
-            BUILD_FLAGS+=(CLANG_AUTOFDO_PROFILE="${srcdir}/${_autofdo_profile_name}")
+            BUILD_FLAGS+=(CLANG_AUTOFDO_PROFILE="${startdir}/${_autofdo_profile_name}")
         fi
     fi
     if [ "$_propeller" = "yes" ]; then
         grep -qx 'CONFIG_PROPELLER_CLANG=y' .config || _die "Prepare a kernel with CONFIG_PROPELLER_CLANG=y."
         if [ "$_propeller_profiles" = "yes" ]; then
             echo "Using Propeller compiler and linker profiles..."
-            BUILD_FLAGS+=(CLANG_PROPELLER_PROFILE_PREFIX="${srcdir}/propeller")
+            BUILD_FLAGS+=(CLANG_PROPELLER_PROFILE_PREFIX="${startdir}/propeller")
         else
             echo "Building a Propeller training kernel..."
         fi
@@ -821,7 +839,9 @@ build() {
     BUILD_FLAGS+=("KCFLAGS=${_kernel_cc_flags}")
     echo "Baked kbuild flags: ${BUILD_FLAGS[-1]}"
 
-    make "${BUILD_FLAGS[@]}" -j"$(nproc)" all
+    _ensure_clean_pgo_tree
+
+    make "${BUILD_FLAGS[@]}" all
     make -C tools/bpf/bpftool vmlinux.h feature-clang-bpf-co-re=1
 
     local MODULE_FLAGS=(
@@ -833,12 +853,7 @@ build() {
     if [ "$_build_nvidia_open" = "yes" ]; then
         cd "${srcdir}/${_nv_open_pkg}"
         MODULE_FLAGS+=(IGNORE_CC_MISMATCH=yes)
-        CFLAGS= CXXFLAGS= LDFLAGS= make "${BUILD_FLAGS[@]}" "${MODULE_FLAGS[@]}" -j"$(nproc)" modules
-    fi
-
-    if [ "$_build_nvidia_580xx" = "yes" ]; then
-        cd "${srcdir}/${_nv_580xx_pkg}/kernel"
-        CFLAGS= CXXFLAGS= LDFLAGS= make "${BUILD_FLAGS[@]}" "${MODULE_FLAGS[@]}" -j"$(nproc)" modules
+        CFLAGS= CXXFLAGS= LDFLAGS= make "${BUILD_FLAGS[@]}" "${MODULE_FLAGS[@]}" modules
     fi
 
     if [ "$_build_zfs" = "yes" ]; then
@@ -871,11 +886,6 @@ _package() {
                 'modprobed-db: Keeps track of EVERY kernel module that has ever been probed - useful for those of us who make localmodconfig'
                 'scx-scheds: to use sched-ext schedulers')
     provides=(VIRTUALBOX-GUEST-MODULES WIREGUARD-MODULE KSMBD-MODULE V4L2LOOPBACK-MODULE NTSYNC-MODULE VHBA-MODULE ADIOS-MODULE)
-    # Replace LTO kernel with the default kernel
-    if _is_lto_kernel; then
-        provides+=(linux-cachyos-lto=$_kernver)
-        replaces=(linux-cachyos-lto)
-    fi
 
     cd "$_srcname"
 
@@ -912,8 +922,6 @@ _package-headers() {
     provides=(LINUX-HEADERS)
 
     if _is_lto_kernel; then
-        provides+=(linux-cachyos-lto-headers=$_kernver)
-        replaces=(linux-cachyos-lto-headers)
         depends+=(clang llvm lld)
     fi
 
@@ -1050,7 +1058,7 @@ _package-nvidia-open(){
     pkgdesc="nvidia open modules of ${_nv_ver} driver for the ${pkgbase} kernel"
     depends=("$pkgbase=$_kernver" "nvidia-utils=${_nv_ver}" "libglvnd")
     provides=('NVIDIA-MODULE')
-    conflicts=("$pkgbase-nvidia" "$pkgbase-nvidia-580xx")
+    conflicts=("$pkgbase-nvidia")
     license=('MIT AND GPL-2.0-only')
 
     cd "$_srcname"
@@ -1060,25 +1068,6 @@ _package-nvidia-open(){
     install -dm755 "${modulesdir}"
     install -m644 kernel-open/*.ko "${modulesdir}"
     install -Dt "$pkgdir/usr/share/licenses/${pkgname}" -m644 COPYING
-
-    _sign_modules "${modulesdir}"
-    find "$pkgdir" -name '*.ko' -exec zstd --rm -19 -T0 {} +
-}
-
-_package-nvidia-580xx(){
-    pkgdesc="nvidia module of ${_nv_580xx_ver} driver for the ${pkgbase} kernel"
-    depends=("$pkgbase=$_kernver" "nvidia-580xx-utils=${_nv_580xx_ver}" "libglvnd")
-    provides=('NVIDIA-MODULE')
-    conflicts=("$pkgbase-nvidia-open")
-    license=('custom')
-
-    cd "$_srcname"
-    local modulesdir="$pkgdir/usr/lib/modules/$(<version)/extramodules"
-
-    cd "${srcdir}/${_nv_580xx_pkg}"
-    install -dm755 "${modulesdir}"
-    install -m644 kernel/*.ko "${modulesdir}"
-    install -Dt "$pkgdir/usr/share/licenses/${pkgname}" -m644 LICENSE
 
     _sign_modules "${modulesdir}"
     find "$pkgdir" -name '*.ko' -exec zstd --rm -19 -T0 {} +
@@ -1109,7 +1098,6 @@ pkgname=("$pkgbase")
 pkgname+=("$pkgbase-headers")
 [ "$_build_zfs" = "yes" ] && pkgname+=("$pkgbase-zfs")
 [ "$_build_nvidia_open" = "yes" ] && pkgname+=("$pkgbase-nvidia-open")
-[ "$_build_nvidia_580xx" = "yes" ] && pkgname+=("$pkgbase-nvidia-580xx")
 [ "$_build_r8125" = "yes" ] && pkgname+=("$pkgbase-r8125")
 for _p in "${pkgname[@]}"; do
     eval "package_$_p() {
@@ -1118,7 +1106,13 @@ for _p in "${pkgname[@]}"; do
     }"
 done
 
-b2sums=('ecfed7f5cef61be6de6b21d0c19100f978a7e6350731ae4a28c02d0d0613f16ecbec3ed1bd0c5bb05c7d119cfc22687f6a9b00d11672150eb96ff8cb070e35f3'
-        'SKIP'
-        '8c3d46ba9f6b83ca27a796374841254f02bd4600f58a78a9a07b88719996c3e546569cebab39611fc438ddb844aa54aa8968aed471acfa3530ae7c5eee19eea5'
-        'cb10d76ed978235db2f7db2de8a239331cf0b1bbf0482d32a5037e3602d6f9fb10a582a719ea49d53b7c15ff465e0f1a0594e61f3b235508336c67aa13f12bb4')
+b2sums=('SKIP'
+        '1d7f67bc90b0c8d9d05a05a77811fa3ba137eaa77dbb5275476a40dbbde5f511a41d034a14757423941b4755cecb5dabce9f988978ff405eb3c022ae149151bb'
+        '13c9e03ee08e9a2022d477404129dd426aa2a314d57d2e597f5bf56f166a511d7fb09002ee8e16e91c0fca04fcc52078bb4213ed787a144bb154af02a5468196')
+
+if [ "${GENINTEG:-0}" -eq 0 ] && [ "${#b2sums[@]}" -ne "${#source[@]}" ]; then
+    _die "b2sums has ${#b2sums[@]} entries but source[] has ${#source[@]} for this knob set.
+b2sums is sized for this file's default combination, and these three knobs change
+the source set: _build_zfs=${_build_zfs:-unset}, _build_nvidia_open=${_build_nvidia_open}, _build_r8125=${_build_r8125}.
+Run 'updpkgsums' in ${startdir} to regenerate b2sums for the current set, then build again."
+fi
