@@ -19,7 +19,7 @@ The scheduler is tree-owned: `SCHED_BORE` and the piece-of-cake idle selector (`
 
 1. Read the pitfalls index below before touching toolchain flags, Kconfig symbols, or the PGO pipeline.
 2. Declare knobs in `PKGBUILD` and apply them with `scripts/config`. Inspect the resolved `.config` when validating knob changes.
-3. Run the verification ladder in `.github/copilot-instructions.md` and stop at the first red; escalate to a full `makepkg` only when the change reaches flags, patches, or packaging.
+3. Run `./tests/run.sh` (`--static` + `--nobuild`; add `--knobs` on `PKGBUILD` knob edits) and stop at the first red; escalate to `./tests/qemu-boot.sh` or a full `makepkg` when the change reaches flags, patches, kernel syncs, or packaging.
 4. Judge by the built artifact (embedded config, packaged `vmlinuz`), never by exit codes, and state scope plus noise with every measurement.
 5. Keep the tree dirty and hand disposition to the owner: no commit, push, or branch operation without explicit approval, and never `git clean`/`restore`/`checkout` here — untracked build artefacts and config snapshots are evidence.
 
