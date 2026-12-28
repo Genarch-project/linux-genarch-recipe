@@ -35,7 +35,7 @@ pkgbase = linux-genarch
 	source = config
 	source = dkms-clang.patch
 	b2sums = SKIP
-	b2sums = 1d7f67bc90b0c8d9d05a05a77811fa3ba137eaa77dbb5275476a40dbbde5f511a41d034a14757423941b4755cecb5dabce9f988978ff405eb3c022ae149151bb
+	b2sums = 4dfdd741c26a46c6d103a33919eeb3cd498daf4034bdb0a95601dda4e986edb9f4c0df92818ffc4ae9ae9875f301cea4ca3947d549c71bdb0f824f808cd782f0
 	b2sums = 13c9e03ee08e9a2022d477404129dd426aa2a314d57d2e597f5bf56f166a511d7fb09002ee8e16e91c0fca04fcc52078bb4213ed787a144bb154af02a5468196
 
 pkgname = linux-genarch

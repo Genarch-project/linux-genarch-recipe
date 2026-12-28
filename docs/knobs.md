@@ -74,7 +74,7 @@ Tree-owned defaults (`CONFIG_SCHED_BORE=y`, `CONFIG_SCHED_POC_SELECTOR=y`, `CONF
 | `_makenconfig` | `no` | Run `make nconfig` during `prepare()`. |
 | `_makexconfig` | `no` | Run `make xconfig` during `prepare()`. |
 | `_localmodcfg` | `no` | Run `localmodconfig` using `_localmodcfg_path`. |
-| `_localmodcfg_path` | `$XDG_DATA_HOME/modprobed-db/modprobed.db` | Path to `modprobed.db` for `_localmodcfg=yes`. |
+| `_localmodcfg_path` | `${XDG_DATA_HOME:-$HOME/.local/share}/modprobed-db/modprobed.db` | Path to `modprobed.db` for `_localmodcfg=yes`. |
 | `_use_current` | `no` | Base config on `/proc/config.gz` instead of repo `config`. |
 
 ## Out-of-Tree Modules

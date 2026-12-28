@@ -67,7 +67,7 @@ fi
 : "${_makenconfig:=no}"
 : "${_makexconfig:=no}"
 : "${_localmodcfg:=no}"
-: "${_localmodcfg_path:="$XDG_DATA_HOME/modprobed-db/modprobed.db"}"
+: "${_localmodcfg_path:="${XDG_DATA_HOME:-$HOME/.local/share}/modprobed-db/modprobed.db"}"
 : "${_use_current:=no}"
 
 # Out-of-tree modules
@@ -79,6 +79,10 @@ fi
 _die() {
     if declare -F error >/dev/null; then error "$@"; else printf '==> ERROR: %s\n' "$*" >&2; fi
     exit 1
+}
+
+_warn() {
+    if declare -F warning >/dev/null; then warning "$@"; else printf '==> WARNING: %s\n' "$*" >&2; fi
 }
 
 _is_lto_kernel() {
@@ -171,7 +175,7 @@ if [ "$_build_nvidia_open" = "yes" ]; then
 fi
 
 if [[ $_autofdo = yes || $_propeller = yes ]] && ! _is_lto_kernel; then
-    warning "AutoFDO and Propeller require a Clang build. Disabling them for this GCC build."
+    _warn "AutoFDO and Propeller require a Clang build. Disabling them for this GCC build."
     _autofdo=no
     _propeller=no
     _propeller_profiles=no
@@ -239,7 +243,16 @@ prepare() {
     done
 
     echo "Setting config..."
-    cp ../config .config
+    if [ "$_use_current" = "yes" ]; then
+        if [[ -s /proc/config.gz ]]; then
+            echo "Extracting config from /proc/config.gz..."
+            zcat /proc/config.gz > ./.config
+        else
+            _die "Your kernel was not compiled with IKCONFIG_PROC (/proc/config.gz missing)."
+        fi
+    else
+        cp ../config .config
+    fi
 
     if [ -f kernel/configs/genarch-amd-trim.config ]; then
         echo "Applying in-tree AMD PC trim fragment..."
@@ -248,13 +261,14 @@ prepare() {
 
     ### Select CPU optimization
     if [ -n "$_processor_opt" ]; then
-        MARCH="${_processor_opt^^}"
+        local MARCH="${_processor_opt^^}"
 
         case "$MARCH" in
             GENERIC_V[1-4]) scripts/config -e GENERIC_CPU -d MZEN4 -d X86_NATIVE_CPU \
                 --set-val X86_64_VERSION "${MARCH//GENERIC_V}";;
             ZEN4) scripts/config -d GENERIC_CPU -e MZEN4 -d X86_NATIVE_CPU;;
             NATIVE) scripts/config -d GENERIC_CPU -d MZEN4 -e X86_NATIVE_CPU;;
+            *) _die "The value '$_processor_opt' is invalid for _processor_opt. Accepted: GENERIC_V1..4, ZEN4, NATIVE.";;
         esac
     else
         scripts/config -d GENERIC_CPU -d MZEN4 -e X86_NATIVE_CPU
@@ -264,10 +278,19 @@ prepare() {
     grep -q '^config SCHED_BORE$' init/Kconfig || _die "Missing config SCHED_BORE in init/Kconfig."
     grep -q '^config SCHED_POC_SELECTOR$' init/Kconfig || _die "Missing config SCHED_POC_SELECTOR in init/Kconfig."
 
+    ### Select CPU mitigation policy
+    if [ -n "$_cpu_mitigations_explicit" ]; then
+        case "$_cpu_mitigations" in
+            full) scripts/config -e CPU_MITIGATIONS;;
+            off)  scripts/config -d CPU_MITIGATIONS;;
+            *)    _die "The value '$_cpu_mitigations' is invalid for _cpu_mitigations. Accepted: full, off.";;
+        esac
+    fi
+
     ### Enable KCFI
     if [ "$_use_kcfi" = "yes" ]; then
         if [ "$_cpu_mitigations" = "off" ]; then
-            warning "kCFI: CFI_AUTO_DEFAULT dropped under _cpu_mitigations=off - FINEIBT needs MITIGATION_RETPOLINE, which the mitigations strip removes. kCFI itself (CFI) stays on."
+            _warn "kCFI: CFI_AUTO_DEFAULT dropped under _cpu_mitigations=off - FINEIBT needs MITIGATION_RETPOLINE, which the mitigations strip removes. kCFI itself (CFI) stays on."
             echo "Enabling kCFI (without CFI_AUTO_DEFAULT: _cpu_mitigations=off)"
             scripts/config -e CFI -d CFI_AUTO_DEFAULT
         else
@@ -280,21 +303,12 @@ prepare() {
         fi
     fi
 
-    ### Select CPU mitigation policy
-    if [ -n "$_cpu_mitigations_explicit" ]; then
-        case "$_cpu_mitigations" in
-            full) scripts/config -e CPU_MITIGATIONS;;
-            off)  scripts/config -d CPU_MITIGATIONS;;
-            *)    _die "The value '$_cpu_mitigations' is invalid for _cpu_mitigations. Accepted: full, off.";;
-        esac
-    fi
-
     ### Select LLVM level
     case "$_use_llvm_lto" in
-        thin) scripts/config -e LTO_CLANG_THIN;;
-        thin-dist) scripts/config -e LTO_CLANG_THIN_DIST;;
-        full) scripts/config -e LTO_CLANG_FULL;;
-        none) scripts/config -e LTO_NONE;;
+        thin)      scripts/config -d LTO_NONE -d LTO_CLANG_FULL -d LTO_CLANG_THIN_DIST -e LTO_CLANG_THIN;;
+        thin-dist) scripts/config -d LTO_NONE -d LTO_CLANG_FULL -d LTO_CLANG_THIN -e LTO_CLANG_THIN_DIST;;
+        full)      scripts/config -d LTO_NONE -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -e LTO_CLANG_FULL;;
+        none)      scripts/config -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -e LTO_NONE;;
         *) _die "The value '$_use_llvm_lto' is invalid. Choose the correct one again.";;
     esac
 
@@ -302,10 +316,9 @@ prepare() {
 
     ### Select tick rate
     case "$_HZ_ticks" in
-        100|250|500|600|750|1000)
-            scripts/config -d HZ_300 -e "HZ_${_HZ_ticks}" --set-val HZ "${_HZ_ticks}";;
-        300)
-            scripts/config -e HZ_300 --set-val HZ 300;;
+        100|250|300|500|600|750|1000)
+            scripts/config -d HZ_100 -d HZ_250 -d HZ_300 -d HZ_500 -d HZ_600 -d HZ_750 -d HZ_1000 \
+                -e "HZ_${_HZ_ticks}";;
         *)
             _die "The value $_HZ_ticks is invalid. Choose the correct one again."
     esac
@@ -333,7 +346,7 @@ prepare() {
     case "$_tickrate" in
         periodic) scripts/config -d NO_HZ_IDLE -d NO_HZ_FULL -d NO_HZ -d NO_HZ_COMMON -e HZ_PERIODIC;;
         idle) scripts/config -d HZ_PERIODIC -d NO_HZ_FULL -e NO_HZ_IDLE  -e NO_HZ -e NO_HZ_COMMON;;
-        full) scripts/config -d HZ_PERIODIC -d NO_HZ_IDLE -d CONTEXT_TRACKING_FORCE -e NO_HZ_FULL_NODEF -e NO_HZ_FULL -e NO_HZ -e NO_HZ_COMMON -e CONTEXT_TRACKING;;
+        full) scripts/config -d HZ_PERIODIC -d NO_HZ_IDLE -d CONTEXT_TRACKING_USER_FORCE -e NO_HZ_FULL -e NO_HZ -e NO_HZ_COMMON -e CONTEXT_TRACKING;;
         *) _die "The value '$_tickrate' is invalid. Choose the correct one again.";;
     esac
 
@@ -383,18 +396,6 @@ prepare() {
     esac
 
     echo "Selecting '$_hugepage' TRANSPARENT_HUGEPAGE config..."
-
-    ### Optionally use running kernel's config
-    # code originally by nous; http://aur.archlinux.org/packages.php?ID=40191
-    if [ "$_use_current" = "yes" ]; then
-        if [[ -s /proc/config.gz ]]; then
-            echo "Extracting config from /proc/config.gz..."
-            # modprobe configs
-            zcat /proc/config.gz > ./.config
-        else
-            _die "Your kernel was not compiled with IKCONFIG_PROC (/proc/config.gz missing)."
-        fi
-    fi
 
     ### Optionally load needed modules for the make localmodconfig
     # See https://aur.archlinux.org/packages/modprobed-db
@@ -513,7 +514,7 @@ prepare() {
             auto|force)
                 local _sig_force_flag="-d"
                 if [ "$_module_sig" = "force" ]; then
-                    warning "_module_sig=force: MODULE_SIG_FORCE rejects every unsigned module - DKMS and any manually built out-of-tree module will not load unless signed with this build's key."
+                    _warn "_module_sig=force: MODULE_SIG_FORCE rejects every unsigned module - DKMS and any manually built out-of-tree module will not load unless signed with this build's key."
                     _sig_force_flag="-e"
                 fi
                 scripts/config -e MODULE_SIG -e MODULE_SIG_ALL "$_sig_force_flag" MODULE_SIG_FORCE \
@@ -592,6 +593,18 @@ prepare() {
 }
 
 _sign_modules() {
+    local strip_bin="strip"
+    if [ "$_use_llvm_lto" != "none" ]; then
+        strip_bin="llvm-strip"
+    fi
+
+    if ! grep -qx 'CONFIG_MODULE_SIG=y' "${srcdir}/${_srcname}/.config"; then
+        msg2 "Stripping modules in $1 (CONFIG_MODULE_SIG disabled; skipping signing)"
+        find "$1" -type f -name '*.ko' -print \
+            -exec "${strip_bin}" --strip-debug '{}' \;
+        return 0
+    fi
+
     msg2 "Signing modules in $1"
     local sign_script="${srcdir}/${_srcname}/scripts/sign-file"
     local sign_key="$(grep -Po 'CONFIG_MODULE_SIG_KEY="\K[^"]*' "${srcdir}/${_srcname}/.config")"
@@ -600,12 +613,6 @@ _sign_modules() {
     fi
     local sign_cert="${srcdir}/${_srcname}/certs/signing_key.x509"
     local hash_algo="$(grep -Po 'CONFIG_MODULE_SIG_HASH="\K[^"]*' "${srcdir}/${_srcname}/.config")"
-
-    if [ "$_use_llvm_lto" != "none" ]; then
-        local strip_bin="llvm-strip"
-    else
-        local strip_bin="strip"
-    fi
 
     find "$1" -type f -name '*.ko' -print \
         -exec "${strip_bin}" --strip-debug '{}' \; \
@@ -707,7 +714,7 @@ build() {
     fi
 
     if [ "$_build_zfs" = "yes" ]; then
-        cd ${srcdir}/"zfs"
+        cd "${srcdir}/zfs"
 
         local CONFIGURE_FLAGS=()
         [ "$_use_llvm_lto" != "none" ] && CONFIGURE_FLAGS+=("KERNEL_LLVM=1")
@@ -955,7 +962,7 @@ for _p in "${pkgname[@]}"; do
 done
 
 b2sums=('SKIP'
-        '1d7f67bc90b0c8d9d05a05a77811fa3ba137eaa77dbb5275476a40dbbde5f511a41d034a14757423941b4755cecb5dabce9f988978ff405eb3c022ae149151bb'
+        '4dfdd741c26a46c6d103a33919eeb3cd498daf4034bdb0a95601dda4e986edb9f4c0df92818ffc4ae9ae9875f301cea4ca3947d549c71bdb0f824f808cd782f0'
         '13c9e03ee08e9a2022d477404129dd426aa2a314d57d2e597f5bf56f166a511d7fb09002ee8e16e91c0fca04fcc52078bb4213ed787a144bb154af02a5468196')
 
 if [ "${GENINTEG:-0}" -eq 0 ] && [ "${#b2sums[@]}" -ne "${#source[@]}" ]; then
