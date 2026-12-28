@@ -13,26 +13,31 @@
 #   - Process lifecycle & execution churn (fork/exec/exit, pipes)
 #   - Cryptography & compression (openssl, zstd, 7-zip)
 #   - Database & WAL journaling (SQLite3 via python)
-#   - Media & image pipelines (ffmpeg, imagemagick)
-#   - Graphics & Wayland compositor activity (glmark2, vulkaninfo, umbriel/wtype)
+#   - Media pipelines (ffmpeg)
+#   - Graphics & Wayland compositor activity (glmark2, vulkaninfo, wtype)
 #   - Memory stress & page faults (sysbench memory, python allocations)
 #
 
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRATCH="${WORKLOAD_SCRATCH:-/tmp/pgo-workload-scratch-$$}"
-LOG_FILE="${WORKLOAD_LOG:-/tmp/pgo-workload-$$.log}"
-DURATION="${1:-${DURATION:-300}}"
+REPO_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+WORKLOAD_THREADS=$(( $(nproc) / 2 ))
+[ "$WORKLOAD_THREADS" -lt 1 ] && WORKLOAD_THREADS=1
+SCRATCH="${WORKLOAD_SCRATCH:-}"
+LOG_FILE="${WORKLOAD_LOG:-}"
+DURATION="${DURATION:-300}"
 
 # Parse arguments
 while [ $# -gt 0 ]; do
     case "$1" in
         -d|--duration)
+            [ $# -ge 2 ] || { echo "Missing argument for $1" >&2; exit 1; }
             DURATION="$2"
             shift 2
             ;;
         -s|--scratch)
+            [ $# -ge 2 ] || { echo "Missing argument for $1" >&2; exit 1; }
             SCRATCH="$2"
             shift 2
             ;;
@@ -45,13 +50,26 @@ while [ $# -gt 0 ]; do
                 DURATION="$1"
                 shift
             else
-                shift
+                echo "Unknown argument: $1" >&2
+                exit 1
             fi
             ;;
     esac
 done
 
-mkdir -p "$SCRATCH"
+if ! [[ "$DURATION" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid duration: '${DURATION}'. Must be a positive integer." >&2
+    exit 1
+fi
+
+if [ -z "$SCRATCH" ]; then
+    SCRATCH="$(mktemp -d /tmp/pgo-workload-scratch.XXXXXX)"
+else
+    mkdir -p "$SCRATCH"
+fi
+if [ -z "$LOG_FILE" ]; then
+    LOG_FILE="$(mktemp /tmp/pgo-workload.XXXXXX.log)"
+fi
 
 ts() { date '+%Y-%m-%d %H:%M:%S'; }
 log() { echo "[$(ts)] [WORKLOAD] $*" | tee -a "$LOG_FILE"; }
@@ -64,11 +82,14 @@ time_left() {
 }
 
 cleanup() {
-    rm -rf "$SCRATCH"
-    # Kill any lingering background workload jobs
+    # Kill and reap background workload jobs before removing scratch
     jobs -p | xargs -r kill >/dev/null 2>&1 || true
+    wait >/dev/null 2>&1 || true
+    rm -rf "$SCRATCH"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Workload Segments
@@ -129,7 +150,7 @@ RS
 
 seg_vfs_search() {
     local target="/usr/include"
-    [ -d "${SCRIPT_DIR}/src" ] && target="${SCRIPT_DIR}/src"
+    [ -d "${REPO_DIR}/src" ] && target="${REPO_DIR}/src"
 
     if command -v rg >/dev/null 2>&1; then
         rg -c 'struct [a-zA-Z0-9_]+ \{' "$target" >/dev/null 2>&1 || true
@@ -208,7 +229,7 @@ seg_compression() {
     fi
 
     if command -v 7z >/dev/null 2>&1; then
-        timeout 8 7z b -mmt=6 -md=16m >/dev/null 2>&1 || true
+        timeout 8 7z b -mmt="${WORKLOAD_THREADS}" -md=16m >/dev/null 2>&1 || true
     fi
 }
 
@@ -219,8 +240,8 @@ seg_crypto_sysbench() {
     fi
 
     if command -v sysbench >/dev/null 2>&1; then
-        timeout 6 sysbench cpu --cpu-max-prime=10000 --threads=6 --time=3 run >/dev/null 2>&1 || true
-        timeout 6 sysbench memory --memory-block-size=1M --threads=6 --time=3 run >/dev/null 2>&1 || true
+        timeout 6 sysbench cpu --cpu-max-prime=10000 --threads="${WORKLOAD_THREADS}" --time=3 run >/dev/null 2>&1 || true
+        timeout 6 sysbench memory --memory-block-size=1M --threads="${WORKLOAD_THREADS}" --time=3 run >/dev/null 2>&1 || true
     fi
 }
 
@@ -251,10 +272,6 @@ seg_process_churn() {
 }
 
 seg_desktop_synthetic() {
-    # Safe compositor communication if running under Umbriel Wayland
-    if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v umbriel >/dev/null 2>&1; then
-        timeout 2 umbriel msg get_workspaces >/dev/null 2>&1 || true
-    fi
     # Non-destructive synthetic input to exercise input subsystem / evdev / wayland seat
     if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wtype >/dev/null 2>&1; then
         timeout 2 wtype -k Shift_L >/dev/null 2>&1 || true
@@ -273,7 +290,7 @@ while time_left; do
     local_elapsed=$(( $(date +%s) - T0 ))
     log "Iteration $loop_count [elapsed: ${local_elapsed}s / target: ${DURATION}s]"
 
-    # Run primary workloads concurrently to exercise Zen 5 / Zen 5c cores
+    # Run primary workloads concurrently to exercise multi-core CPU topology
     seg_compile_c &
     seg_vfs_search &
     seg_sqlite_wal &

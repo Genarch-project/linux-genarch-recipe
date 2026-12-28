@@ -24,9 +24,18 @@ set -euo pipefail
 PGO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_DIR="$(cd "${PGO_DIR}/../.." && pwd)"
 LOG_DIR="${SCRIPT_DIR}/.logs"
-mkdir -p "${LOG_DIR}"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 LOG_FILE="${LOG_DIR}/pgo-pipeline-${TIMESTAMP}.log"
+TEMP_FILES=()
+
+cleanup_temp_files() {
+    [ "$DRY_RUN" -eq 1 ] && return 0
+    local f
+    for f in "${TEMP_FILES[@]}"; do
+        [ -n "$f" ] && rm -f "$f"
+    done
+}
+trap cleanup_temp_files EXIT
 
 # Profile file locations
 AUTOFDO_PROFILE="${SCRIPT_DIR}/afdo.prof"
@@ -45,7 +54,7 @@ DURATION="${PGO_DURATION:-${DURATION:-${DEFAULT_DURATION}}}"
 WORKLOAD_SCRIPT="${PGO_WORKLOAD:-${WORKLOAD_SCRIPT:-}}"
 DRY_RUN=0
 CLI_JOBS_SPECIFIED=0
-JOBS="${GSA_BUILD_JOBS:-11}"
+JOBS="${PGO_JOBS:-$(nproc)}"
 PGO_BUILDDIR="${PGO_BUILDDIR:-${BUILDDIR:-}}"
 INSTALL_PACKAGES="${PGO_INSTALL:-0}"
 
@@ -56,19 +65,25 @@ INSTALL_PACKAGES="${PGO_INSTALL:-0}"
 log() {
     local msg="[$(date '+%Y-%m-%d %H:%M:%S')] [PGO] $*"
     echo "$msg"
-    echo "$msg" >> "${LOG_FILE}"
+    if [ "$DRY_RUN" -eq 0 ] && [ -d "${LOG_DIR}" ]; then
+        echo "$msg" >> "${LOG_FILE}"
+    fi
 }
 
 warn() {
     local msg="[$(date '+%Y-%m-%d %H:%M:%S')] [WARN] $*"
     echo -e "\033[1;33m$msg\033[0m" >&2
-    echo "$msg" >> "${LOG_FILE}"
+    if [ "$DRY_RUN" -eq 0 ] && [ -d "${LOG_DIR}" ]; then
+        echo "$msg" >> "${LOG_FILE}"
+    fi
 }
 
 die() {
     local msg="[$(date '+%Y-%m-%d %H:%M:%S')] [ERROR] $*"
     echo -e "\033[1;31m$msg\033[0m" >&2
-    echo "$msg" >> "${LOG_FILE}"
+    if [ "$DRY_RUN" -eq 0 ] && [ -d "${LOG_DIR}" ]; then
+        echo "$msg" >> "${LOG_FILE}"
+    fi
     exit 1
 }
 
@@ -80,13 +95,15 @@ banner() {
     echo "  $title"
     echo "$bar"
     echo ""
-    {
-        echo ""
-        echo "$bar"
-        echo "  $title"
-        echo "$bar"
-        echo ""
-    } >> "${LOG_FILE}"
+    if [ "$DRY_RUN" -eq 0 ] && [ -d "${LOG_DIR}" ]; then
+        {
+            echo ""
+            echo "$bar"
+            echo "  $title"
+            echo "$bar"
+            echo ""
+        } >> "${LOG_FILE}"
+    fi
 }
 
 run_cmd() {
@@ -204,23 +221,24 @@ ENVIRONMENT OVERRIDES HONORED:
   _build_nvidia_open      Out-of-tree NVIDIA module build override (yes | no)
   _build_r8125            Out-of-tree Realtek module build override (yes | no)
   PROFILING_CC_FLAGS      Phase 1 & Phase 2 profiling compiler flags override
+  PGO_JOBS                Default parallel make jobs (default: nproc)
   PGO_DURATION            PMU recording duration in seconds (default: ${DEFAULT_DURATION})
 
 WORKFLOW GUIDE:
   1. Build profiling kernel   : $0 --phase 1
-     -> Install packages      : sudo pacman -U linux-genarch-profile-*.pkg.tar.zst \\
+     -> Install packages      : sudo pacman -U linux-genarch-profile-[0-9]*.pkg.tar.zst \\
                                              linux-genarch-profile-headers-*.pkg.tar.zst \\
                                              linux-genarch-profile-dbg-*.pkg.tar.zst
      -> Reboot into profile   : sudo reboot
   2. Collect AutoFDO & build  : $0 --phase 2
      -> (Generates afdo.prof and immediately builds Propeller instrumentation kernel)
-     -> Install packages      : sudo pacman -U linux-genarch-profile-*.pkg.tar.zst \\
+     -> Install packages      : sudo pacman -U linux-genarch-profile-[0-9]*.pkg.tar.zst \\
                                              linux-genarch-profile-headers-*.pkg.tar.zst \\
                                              linux-genarch-profile-dbg-*.pkg.tar.zst
      -> Reboot into profile   : sudo reboot
   3. Collect Propeller & build: $0 --phase 3
      -> (Generates propeller profiles and immediately builds final production kernel)
-     -> Install production    : sudo pacman -U linux-genarch-7*.pkg.tar.zst linux-genarch-headers-7*.pkg.tar.zst
+     -> Install production    : sudo pacman -U linux-genarch-[0-9]*.pkg.tar.zst linux-genarch-headers-[0-9]*.pkg.tar.zst
      -> Remove profile kernel : sudo pacman -R linux-genarch-profile linux-genarch-profile-headers linux-genarch-profile-dbg
      -> Reboot into final     : sudo reboot
 EOF
@@ -279,6 +297,20 @@ parse_args() {
             die "Invalid phase: '${TARGET_PHASE}'. You must specify --phase <1|2|3>."
             ;;
     esac
+
+    if ! [[ "${DURATION}" =~ ^[1-9][0-9]*$ ]]; then
+        die "Invalid duration: '${DURATION}'. Must be a positive integer."
+    fi
+    if ! [[ "${JOBS}" =~ ^[1-9][0-9]*$ ]]; then
+        die "Invalid jobs count: '${JOBS}'. Must be a positive integer."
+    fi
+    case "${INSTALL_PACKAGES}" in
+        0|1) ;;
+        *) die "Invalid PGO_INSTALL: '${INSTALL_PACKAGES}'. Accepted: 0, 1." ;;
+    esac
+    if [ -n "${WORKLOAD_SCRIPT}" ] && [ ! -f "${WORKLOAD_SCRIPT}" ]; then
+        die "Specified workload script not found: ${WORKLOAD_SCRIPT}"
+    fi
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -286,7 +318,10 @@ parse_args() {
 # ─────────────────────────────────────────────────────────────────────────────
 
 preflight_tools() {
-    local required_tools=(makepkg clang lld perf readelf b2sum awk stat sudo)
+    local required_tools=(makepkg clang lld readelf b2sum awk stat)
+    if [ "$TARGET_PHASE" -ne 1 ]; then
+        required_tools+=(perf sudo)
+    fi
     if [ "$TARGET_PHASE" -eq 2 ]; then
         required_tools+=(llvm-profgen llvm-profdata)
     elif [ "$TARGET_PHASE" -eq 3 ]; then
@@ -299,9 +334,11 @@ preflight_tools() {
         fi
     done
 
-    # Check passwordless sudo access
-    if ! sudo -n true 2>/dev/null; then
-        die "Passwordless sudo required for perf recording and sysctl adjustments."
+    # Check passwordless sudo access when live perf/sysctl will run
+    if [ "$DRY_RUN" -eq 0 ] && [ "$TARGET_PHASE" -ne 1 ]; then
+        if ! sudo -n true 2>/dev/null; then
+            die "Passwordless sudo required for perf recording and sysctl adjustments."
+        fi
     fi
 }
 
@@ -316,7 +353,7 @@ relax_perf_sysctls() {
 # Find matching vmlinux by BuildID for the running kernel
 find_matching_vmlinux() {
     local running_buildid
-    running_buildid=$(PAGER=cat sudo -n perf buildid-list -k 2>/dev/null | tr -d ' ' | head -1)
+    running_buildid=$(PAGER=cat sudo -n perf buildid-list -k 2>/dev/null | tr -d ' ' | head -1 || true)
     if [ -z "$running_buildid" ]; then
         die "Cannot determine running kernel BuildID via 'perf buildid-list -k'."
     fi
@@ -334,7 +371,7 @@ find_matching_vmlinux() {
     for cand in "${cands[@]}"; do
         if [ -f "$cand" ]; then
             local cand_buildid
-            cand_buildid=$(readelf -n "$cand" 2>/dev/null | grep "Build ID" | awk '{print $NF}')
+            cand_buildid=$(readelf -n "$cand" 2>/dev/null | awk '/Build ID:/ {print $NF; exit}' || true)
             if [ "$cand_buildid" = "$running_buildid" ]; then
                 matched="$cand"
                 break
@@ -348,7 +385,7 @@ find_matching_vmlinux() {
     fi
 
     # Verify DWARF debug info presence
-    if ! readelf -S "$matched" 2>/dev/null | grep -q '\.debug_info'; then
+    if ! readelf -SW "$matched" 2>/dev/null | grep -F '.debug_info' >/dev/null; then
         warn "Matching vmlinux ($matched) lacks .debug_info section. Profile line attribution may degrade."
     fi
 
@@ -439,14 +476,12 @@ validate_autofdo_profile() {
 resolve_flags() {
     # Extract defaults from PKGBUILD in an isolated subshell so conditional
     # source[] / b2sums guards (e.g. from injected _build_zfs) do not break metadata reading
-    local meta
-    meta=$(env -i PATH="$PATH" HOME="$HOME" bash -c '
-        source "'"${SCRIPT_DIR}"'/PKGBUILD" 2>/dev/null || true
-        echo "${pkgbase}|${_srcname}|${_kernel_cc_flags}"
-    ')
-    PKGBASE_DEFAULT=$(printf '%s' "$meta" | cut -d'|' -f1)
-    SRCNAME=$(printf '%s' "$meta" | cut -d'|' -f2)
-    KERNEL_CC_FLAGS="${_kernel_cc_flags:-$(printf '%s' "$meta" | cut -d'|' -f3)}"
+    local cc_default
+    cc_default=$(env -i PATH="$PATH" HOME="$HOME" bash -c '
+        source "$1/PKGBUILD" 2>/dev/null || true
+        printf "%s\n" "${_kernel_cc_flags}"
+    ' _ "${SCRIPT_DIR}")
+    KERNEL_CC_FLAGS="${_kernel_cc_flags:-${cc_default}}"
 
     # Clean profiling flags for Phase 1 & Phase 2 instrumentation build:
     # If not overridden in the environment, strip cosmetic / aggressive structural transforms
@@ -466,11 +501,11 @@ resolve_flags() {
 
     BUILDDIR_ENV=()
     if [ -n "$makepkg_builddir" ]; then
-        mkdir -p "${makepkg_builddir}"
+        [ "$DRY_RUN" -eq 0 ] && mkdir -p "${makepkg_builddir}"
         BUILDDIR_ENV+=("BUILDDIR=${makepkg_builddir}")
     fi
 
-    # Resolve MAKEFLAGS (priority: CLI -j > env MAKEFLAGS > env GSA_BUILD_JOBS > default 11)
+    # Resolve MAKEFLAGS (priority: CLI -j > env MAKEFLAGS > env PGO_JOBS > nproc)
     MAKEFLAGS_ENV=()
     if [ "$CLI_JOBS_SPECIFIED" -eq 1 ]; then
         MAKEFLAGS_ENV+=("MAKEFLAGS=-j${JOBS}")
@@ -527,9 +562,7 @@ run_phase1() {
     cat <<EOF
 NEXT STEPS FOR USER:
   1. Install the profiling packages:
-     sudo pacman -U ${SCRIPT_DIR}/linux-genarch-profile-*.pkg.tar.zst \\
-                    ${SCRIPT_DIR}/linux-genarch-profile-headers-*.pkg.tar.zst \\
-                    ${SCRIPT_DIR}/linux-genarch-profile-dbg-*.pkg.tar.zst
+     sudo pacman -U ${produced_pkgs[*]:-${SCRIPT_DIR}/linux-genarch-profile-[0-9]*.pkg.tar.zst ${SCRIPT_DIR}/linux-genarch-profile-headers-*.pkg.tar.zst ${SCRIPT_DIR}/linux-genarch-profile-dbg-*.pkg.tar.zst}
 
   2. Reboot into the profiling kernel:
      sudo reboot
@@ -573,7 +606,7 @@ run_phase2() {
     relax_perf_sysctls
 
     local perf_data="${SCRIPT_DIR}/perf-autofdo.data"
-    rm -f "${perf_data}"
+    [ "$DRY_RUN" -eq 0 ] && rm -f "${perf_data}"
 
     log "Recording live host PMU branch trace (${DURATION}s, event: ${PERF_EVENT}, branch: ${PERF_BRANCH})..."
     log ">> Tip: Use your system normally (launch apps, browser, editor) to train your real workload!"
@@ -592,12 +625,17 @@ run_phase2() {
         record_target=(sleep "${DURATION}")
     fi
 
+    local run_user="${USER:-$(id -un)}"
+    local workload_env=(env "PATH=${PATH}" "HOME=${HOME}")
+    [ -n "${WAYLAND_DISPLAY:-}" ] && workload_env+=("WAYLAND_DISPLAY=${WAYLAND_DISPLAY}")
+    [ -n "${XDG_RUNTIME_DIR:-}" ] && workload_env+=("XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR}")
+
     run_cmd sudo -n perf record -a \
         -e "${PERF_EVENT}" \
         -j "${PERF_BRANCH}" \
         -c "${PERF_PERIOD}" \
         -o "${perf_data}" \
-        -- "${record_target[@]}"
+        -- sudo -n -u "${run_user}" "${workload_env[@]}" "${record_target[@]}"
 
     if [ "$DRY_RUN" -eq 0 ]; then
         sudo -n chmod 0644 "${perf_data}"
@@ -611,7 +649,8 @@ run_phase2() {
 
     log "Converting PMU branch trace to AutoFDO profile (afdo.prof) via llvm-profgen..."
     local temp_profile="${AUTOFDO_PROFILE}.new"
-    rm -f "${temp_profile}"
+    TEMP_FILES+=("${temp_profile}")
+    [ "$DRY_RUN" -eq 0 ] && rm -f "${temp_profile}"
 
     local convert_ok=0
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -626,6 +665,7 @@ run_phase2() {
         else
             warn "llvm-profgen --perfdata failed; trying perf script fallback..."
             local perf_script="${SCRIPT_DIR}/perf-script.txt"
+            TEMP_FILES+=("${perf_script}")
             if perf script -f --show-mmap-events -F ip,brstack -i "${perf_data}" > "${perf_script}" 2>/dev/null; then
                 if llvm-profgen --kernel --binary="${vmlinux}" --perfscript="${perf_script}" --format=extbinary --output="${temp_profile}" 2>&1 | tee -a "${LOG_FILE}"; then
                     convert_ok=1
@@ -674,9 +714,11 @@ run_phase2() {
     run_cmd env "${phase2_build_env[@]}" makepkg -C -f --nodeps --noconfirm --dir "${SCRIPT_DIR}"
 
     local produced_pkgs=()
+    local pkglist_env=("${phase2_build_env[@]}")
+    [ "$DRY_RUN" -eq 1 ] && pkglist_env+=("_autofdo_profile_name=")
     while IFS= read -r p; do
         [ -n "$p" ] && produced_pkgs+=("$p")
-    done < <(env "${phase2_build_env[@]}" makepkg --packagelist --dir "${SCRIPT_DIR}")
+    done < <(env "${pkglist_env[@]}" makepkg --packagelist --dir "${SCRIPT_DIR}")
 
     if [ "$DRY_RUN" -eq 0 ]; then
         log "Verifying produced Propeller instrumentation packages:"
@@ -694,9 +736,7 @@ run_phase2() {
     cat <<EOF
 NEXT STEPS FOR USER:
   1. Install the newly built Propeller instrumentation packages:
-     sudo pacman -U ${SCRIPT_DIR}/linux-genarch-profile-*.pkg.tar.zst \\
-                    ${SCRIPT_DIR}/linux-genarch-profile-headers-*.pkg.tar.zst \\
-                    ${SCRIPT_DIR}/linux-genarch-profile-dbg-*.pkg.tar.zst
+     sudo pacman -U ${produced_pkgs[*]:-${SCRIPT_DIR}/linux-genarch-profile-[0-9]*.pkg.tar.zst ${SCRIPT_DIR}/linux-genarch-profile-headers-*.pkg.tar.zst ${SCRIPT_DIR}/linux-genarch-profile-dbg-*.pkg.tar.zst}
 
   2. Reboot into the updated kernel:
      sudo reboot
@@ -745,7 +785,7 @@ run_phase3() {
 
         # Verify .llvm_bb_addr_map section presence
         log "Verifying .llvm_bb_addr_map presence in ${vmlinux}..."
-        if ! readelf -S "${vmlinux}" 2>/dev/null | grep -q '\.llvm_bb_addr_map'; then
+        if ! readelf -SW "${vmlinux}" 2>/dev/null | grep -F '.llvm_bb_addr_map' >/dev/null; then
             die "ANTI-DUMB GUARD: ${vmlinux} lacks the .llvm_bb_addr_map section!
   This indicates you are NOT running the Propeller instrumentation kernel from Phase 2.
   Please install Phase 2 packages and reboot before running Phase 3."
@@ -758,7 +798,7 @@ run_phase3() {
     relax_perf_sysctls
 
     local perf_data="${SCRIPT_DIR}/perf-propeller.data"
-    rm -f "${perf_data}"
+    [ "$DRY_RUN" -eq 0 ] && rm -f "${perf_data}"
 
     log "Recording live host PMU branch trace (${DURATION}s, event: ${PERF_EVENT}, branch: ${PERF_BRANCH})..."
     log ">> Tip: Use your system normally (launch apps, browser, editor) to train your real workload!"
@@ -777,12 +817,17 @@ run_phase3() {
         record_target=(sleep "${DURATION}")
     fi
 
+    local run_user="${USER:-$(id -un)}"
+    local workload_env=(env "PATH=${PATH}" "HOME=${HOME}")
+    [ -n "${WAYLAND_DISPLAY:-}" ] && workload_env+=("WAYLAND_DISPLAY=${WAYLAND_DISPLAY}")
+    [ -n "${XDG_RUNTIME_DIR:-}" ] && workload_env+=("XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR}")
+
     run_cmd sudo -n perf record -a \
         -e "${PERF_EVENT}" \
         -j "${PERF_BRANCH}" \
         -c "${PERF_PERIOD}" \
         -o "${perf_data}" \
-        -- "${record_target[@]}"
+        -- sudo -n -u "${run_user}" "${workload_env[@]}" "${record_target[@]}"
 
     if [ "$DRY_RUN" -eq 0 ]; then
         sudo -n chmod 0644 "${perf_data}"
@@ -797,7 +842,8 @@ run_phase3() {
     log "Converting PMU trace to Propeller profiles via create_llvm_prof..."
     local temp_cc="${PROPELLER_CC}.new"
     local temp_ld="${PROPELLER_LD}.new"
-    rm -f "${temp_cc}" "${temp_ld}"
+    TEMP_FILES+=("${temp_cc}" "${temp_ld}")
+    [ "$DRY_RUN" -eq 0 ] && rm -f "${temp_cc}" "${temp_ld}"
 
     local conv_rc=0
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -857,7 +903,7 @@ run_phase3() {
     fi
 
     # Phase 3 defaults to Full LTO and no debug package, honoring explicit env overrides.
-    local phase3_lto="${PGO_FINAL_LTO:-${PGO_PHASE3_LTO:-${PGO_PHASE5_LTO:-${_use_llvm_lto:-full}}}}"
+    local phase3_lto="${PGO_FINAL_LTO:-${PGO_PHASE3_LTO:-${_use_llvm_lto:-full}}}"
     local phase3_debug="${_build_debug:-no}"
 
     local phase3_build_env=(
@@ -876,9 +922,11 @@ run_phase3() {
     run_cmd env "${phase3_build_env[@]}" makepkg -C -f --nodeps --noconfirm --dir "${SCRIPT_DIR}"
 
     local produced_pkgs=()
+    local pkglist_env=("${phase3_build_env[@]}")
+    [ "$DRY_RUN" -eq 1 ] && pkglist_env+=("_autofdo_profile_name=" "_propeller_profiles=no")
     while IFS= read -r p; do
         [ -n "$p" ] && produced_pkgs+=("$p")
-    done < <(env "${phase3_build_env[@]}" makepkg --packagelist --dir "${SCRIPT_DIR}")
+    done < <(env "${pkglist_env[@]}" makepkg --packagelist --dir "${SCRIPT_DIR}")
 
     if [ "$DRY_RUN" -eq 0 ]; then
         log "Verifying produced final production packages:"
@@ -896,8 +944,7 @@ run_phase3() {
     cat <<EOF
 NEXT STEPS FOR USER:
   1. Install your final production kernel:
-     sudo pacman -U ${SCRIPT_DIR}/linux-genarch-7*.pkg.tar.zst \\
-                    ${SCRIPT_DIR}/linux-genarch-headers-7*.pkg.tar.zst
+     sudo pacman -U ${produced_pkgs[*]:-${SCRIPT_DIR}/linux-genarch-[0-9]*.pkg.tar.zst ${SCRIPT_DIR}/linux-genarch-headers-[0-9]*.pkg.tar.zst}
 
   2. Uninstall the temporary profiling kernel and debug symbols:
      sudo pacman -R linux-genarch-profile linux-genarch-profile-headers linux-genarch-profile-dbg 2>/dev/null || true
@@ -913,6 +960,7 @@ EOF
 
 main() {
     parse_args "$@"
+    [ "$DRY_RUN" -eq 0 ] && mkdir -p "${LOG_DIR}"
     preflight_tools
     resolve_flags
 
